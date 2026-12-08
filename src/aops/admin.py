@@ -77,11 +77,14 @@ def add_command(sub: argparse._SubParsersAction) -> None:
     setup.add_argument("--git-owner", help="Git 사본: 에이전트 저장소를 둘 GitHub 조직")
     setup.add_argument("--git-repo-prefix", help="Git 사본: 저장소 이름 = <접두어><agent_id> (기본 aops-)")
     setup.add_argument("--no-git", action="store_true", help="Git 사본을 끈다 (저장소는 그대로 둔다)")
-    setup.add_argument("--workspace", action="append", default=None, metavar="NAME=URL;roles=dev,target[;catalogs=a,b][;warehouse=ID]",
-                       help="여러 워크스페이스 (docs/workspaces.md): 개발(dev)·운영(target) 워크스페이스를 정책에 더하거나 바꾼다. 여러 번. "
-                            "catalogs: 운영 데이터가 있어도 되는 카탈로그, warehouse: 그 워크스페이스의 warehouse(운영용 Genie, 개발용 Genie 기본). "
-                            "주지 않으면 지금 정책 값을 그대로 둔다")
-    setup.add_argument("--default-target", help="기본 운영 워크스페이스 (SPEC.md target_workspace가 없을 때)")
+    setup.add_argument("--prod-workspace", metavar="URL", help="운영만 다른 워크스페이스로 나눈다 (흔한 경우). 이름은 prod")
+    setup.add_argument("--workspace", action="append", default=None, metavar="NAME=URL;roles=dev,prod[;team_agents][;catalogs=a,b][;warehouse=ID]",
+                       help="여러 워크스페이스 (docs/workspaces.md): 개발(dev)·운영(prod) 워크스페이스를 더하거나 바꾼다. 여러 번. "
+                            "관리 역할은 늘 서버의 워크스페이스라 적지 않는다. team_agents: 그 개발 워크스페이스에서 조직용 에이전트를 "
+                            "만들 수 있다(적지 않으면 개인용만). catalogs: 운영 데이터가 있어도 되는 카탈로그, warehouse: 그 워크스페이스의 "
+                            "warehouse. 주지 않으면 지금 설정을 그대로 둔다")
+    setup.add_argument("--default-prod", "--default-target", dest="default_prod",
+                       help="기본 운영 워크스페이스 (SPEC.md target_workspace가 없을 때)")
     setup.add_argument("--workspace-secret-scope", help="다른 워크스페이스를 부를 aops 서비스 주체의 OAuth client ID·secret이 든 시크릿 범위 "
                                                        "(키 client-id · client-secret). 서버와 평가·배포 Job이 읽는다")
     setup.add_argument("--no-workspaces", action="store_true", help="워크스페이스 목록을 지운다 (다시 서버의 워크스페이스 하나)")
@@ -364,50 +367,83 @@ def policy_body(args: argparse.Namespace, current: dict[str, Any] | None) -> dic
 
 
 def parse_workspace(text: str) -> tuple[str, dict[str, Any]]:
-    """`NAME=URL;roles=dev,target;catalogs=a,b;warehouse=ID` → (name, {host, roles, catalogs, warehouse_id})."""
+    """`NAME=URL;roles=dev,prod;team_agents;catalogs=a,b;warehouse=ID` → (name, {host, roles, catalogs?, warehouse_id?,
+    team_agents?}). `target` is read as `prod`. Without roles the workspace is dev and prod."""
     head, *rest = [part.strip() for part in text.split(";") if part.strip()]
     name, _, url = head.partition("=")
-    entry: dict[str, Any] = {"host": url.strip(), "roles": ["dev", "target"]}
+    entry: dict[str, Any] = {"host": url.strip(), "roles": ["dev", "prod"]}
     for part in rest:
         key, _, value = part.partition("=")
         values = [v.strip() for v in value.split(",") if v.strip()]
-        if key.strip() == "roles":
-            entry["roles"] = values
-        elif key.strip() == "catalogs":
+        key = key.strip()
+        if key == "roles":
+            entry["roles"] = ["prod" if v == "target" else v for v in values]
+        elif key == "catalogs":
             entry["catalogs"] = values
-        elif key.strip() in ("warehouse", "warehouse_id"):
+        elif key in ("warehouse", "warehouse_id"):
             entry["warehouse_id"] = value.strip()
+        elif key == "team_agents":
+            entry["team_agents"] = value.strip().lower() not in ("false", "no", "0")
         else:
-            raise SystemExit(f"aops: --workspace의 {key!r}를 모릅니다 (roles · catalogs · warehouse)")
+            raise SystemExit(f"aops: --workspace의 {key!r}를 모릅니다 (roles · team_agents · catalogs · warehouse)")
     return name.strip(), entry
 
 
 def workspace_settings(args: argparse.Namespace, current: dict[str, Any] | None) -> dict[str, Any]:
-    """workspaces · default_target · workspace_credentials: kept from the active policy unless given."""
+    """workspaces · roles · workspace_credentials, kept from the active settings unless given.
+
+    Written in the current form: workspace addresses once, then each role pointing at their names. The older
+    form (roles per workspace, `default_target`) is read and rewritten."""
     from . import workspaces
 
-    out: dict[str, Any] = {k: current[k] for k in ("workspaces", "default_target", "workspace_credentials") if k in (current or {})}
+    current = current or {}
     if getattr(args, "no_workspaces", False):
         return {}
-    listed = dict(out.get("workspaces") or {})
-    for text in getattr(args, "workspace", None) or []:
+    hosts = {name: {"host": (entry or {}).get("host")} for name, entry in workspaces.entries(current).items()}
+    roles = {role: [dict(item) for item in items] for role, items in workspaces._role_entries(current).items()}
+    for items in roles.values():
+        for item in items:
+            for key in [k for k, v in item.items() if v in (None, (), [])]:
+                del item[key]
+
+    def put(role: str, name: str, item: dict[str, Any], first: bool = False) -> None:
+        kept = [i for i in roles[role] if i.get("workspace") != name]
+        roles[role] = [item] + kept if first else kept + [item]
+
+    added = list(getattr(args, "workspace", None) or [])
+    if getattr(args, "prod_workspace", None):
+        added.append(f"prod={args.prod_workspace};roles=prod")
+    for text in added:
         name, entry = parse_workspace(text)
         try:
-            entry["host"] = workspaces.normalize_host(entry["host"])
+            host = workspaces.normalize_host(entry["host"])
         except ValueError as error:
             raise SystemExit(f"aops: --workspace {name}: {error}") from None
-        listed[name] = entry
-    problems = workspaces.check_entries(listed)
+        hosts[name] = {"host": host}
+        for role in roles:
+            roles[role] = [i for i in roles[role] if i.get("workspace") != name]
+        if "dev" in entry["roles"]:
+            put("dev", name, {"workspace": name, **({"team_agents": True} if entry.get("team_agents") else {})})
+        if "prod" in entry["roles"]:
+            put("prod", name, {"workspace": name, **({"catalogs": entry["catalogs"]} if entry.get("catalogs") else {}),
+                               **({"warehouse": entry["warehouse_id"]} if entry.get("warehouse_id") else {})})
+    default = getattr(args, "default_prod", None) or getattr(args, "default_target", None)
+    if default:
+        item = next((i for i in roles["prod"] if i.get("workspace") == default), None)
+        if item is None:
+            raise SystemExit(f"aops: --default-prod {default}는 운영 역할이 있는 워크스페이스여야 합니다")
+        put("prod", default, item, first=True)
+    roles = {role: items for role, items in roles.items() if items}
+    problems = workspaces.check_entries(hosts, roles)
     if problems:
         raise SystemExit("aops: --workspace: " + "; ".join(problems))
-    if listed:
-        out["workspaces"] = listed
-    if getattr(args, "default_target", None):
-        out["default_target"] = args.default_target
-    if out.get("default_target"):
-        roles = (listed.get(out["default_target"]) or {}).get("roles") or []
-        if "target" not in roles:
-            raise SystemExit(f"aops: --default-target {out['default_target']}는 roles에 target이 있는 --workspace여야 합니다")
+    out: dict[str, Any] = {}
+    if hosts:
+        out["workspaces"] = hosts
+    if roles:
+        out["roles"] = roles
+    if current.get("workspace_credentials"):
+        out["workspace_credentials"] = current["workspace_credentials"]
     if getattr(args, "workspace_secret_scope", None):
         out["workspace_credentials"] = {"secret_scope": args.workspace_secret_scope, "client_id_key": "client-id",
                                         "client_secret_key": "client-secret"}

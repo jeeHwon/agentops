@@ -22,7 +22,7 @@ POLICY = {"workspaces": {
 def test_one_workspace_is_dev_and_target():
     spaces = Workspaces.from_policy({}, HOME)
     assert not spaces.configured
-    assert spaces.home.name == "home" and spaces.home.roles == ("dev", "target")
+    assert spaces.home.name == "home" and spaces.home.roles == ("dev", "prod")
     assert spaces.target().home and spaces.get(None).home and spaces.get("home").home
 
 
@@ -40,7 +40,7 @@ def test_listed_workspaces_take_the_roles_from_home():
 def test_the_servers_own_workspace_can_be_listed_by_name():
     spaces = Workspaces.from_policy({"workspaces": {"admin": {"host": HOME, "roles": ["target"]},
                                                     "personal": {"host": "https://personal.example.com", "roles": ["dev"]}}}, HOME)
-    assert spaces.home.name == "admin" and spaces.home.roles == ("target",)
+    assert spaces.home.name == "admin" and spaces.home.roles == ("prod",)
     assert spaces.target().home and spaces.get("home").name == "admin"
 
 
@@ -335,18 +335,26 @@ def test_admin_workspace_options_carry_over_and_are_checked():
 
     from aops.admin import parse_workspace, workspace_settings
 
-    assert parse_workspace("project=https://p.example.com;roles=dev,target;catalogs=project;warehouse=w1") == (
-        "project", {"host": "https://p.example.com", "roles": ["dev", "target"], "catalogs": ["project"], "warehouse_id": "w1"})
-    args = Namespace(workspace=["personal=personal.example.com;roles=dev"], default_target=None, workspace_secret_scope="aops", no_workspaces=False)
-    out = workspace_settings(args, {"workspaces": {"project": {"host": "https://p.example.com", "roles": ["dev", "target"]}},
-                                    "default_target": "project"})
-    assert set(out["workspaces"]) == {"project", "personal"} and out["workspaces"]["personal"]["host"] == "https://personal.example.com"
-    assert out["default_target"] == "project" and out["workspace_credentials"]["secret_scope"] == "aops"
-    kept = workspace_settings(Namespace(workspace=None, default_target=None, workspace_secret_scope=None, no_workspaces=False), out)
-    assert kept == out
-    assert workspace_settings(Namespace(workspace=None, default_target=None, workspace_secret_scope=None, no_workspaces=True), out) == {}
+    assert parse_workspace("project=https://p.example.com;roles=dev,target;team_agents;catalogs=project;warehouse=w1") == (
+        "project", {"host": "https://p.example.com", "roles": ["dev", "prod"], "team_agents": True, "catalogs": ["project"],
+                    "warehouse_id": "w1"})
+
+    def ns(**kw):
+        return Namespace(**{"workspace": None, "prod_workspace": None, "default_prod": None, "workspace_secret_scope": None,
+                            "no_workspaces": False, **kw})
+
+    old = {"workspaces": {"project": {"host": "https://p.example.com", "roles": ["dev", "target"]}}, "default_target": "project"}
+    out = workspace_settings(ns(workspace=["personal=personal.example.com;roles=dev"], workspace_secret_scope="aops"), old)
+    assert out["workspaces"] == {"project": {"host": "https://p.example.com"}, "personal": {"host": "https://personal.example.com"}}
+    assert out["roles"]["prod"] == [{"workspace": "project"}]
+    assert out["roles"]["dev"] == [{"workspace": "project", "team_agents": True}, {"workspace": "personal"}]
+    assert out["workspace_credentials"]["secret_scope"] == "aops"
+    assert workspace_settings(ns(), out) == out                     # kept as it is, already in the current form
+    assert workspace_settings(ns(no_workspaces=True), out) == {}
     with pytest.raises(SystemExit):
-        workspace_settings(Namespace(workspace=None, default_target="personal", workspace_secret_scope=None, no_workspaces=False), out)
+        workspace_settings(ns(default_prod="personal"), out)       # personal has no prod role
+    prod_only = workspace_settings(ns(prod_workspace="https://prod.example.com"), {})
+    assert prod_only == {"workspaces": {"prod": {"host": "https://prod.example.com"}}, "roles": {"prod": [{"workspace": "prod"}]}}
 
 
 def test_the_cli_names_its_workspace_for_a_server_outside_apps(monkeypatch):
@@ -362,3 +370,29 @@ def test_the_cli_names_its_workspace_for_a_server_outside_apps(monkeypatch):
     assert outside_apps._headers() == {"Authorization": "Bearer t", "X-Aops-Workspace": "https://personal.example.com"}
     app = client_mod.Server(url="https://aops-server-1.aws.databricksapps.com", profile="p")
     assert app._headers() == {"Authorization": "Bearer t"}
+
+
+def test_roles_point_at_listed_workspaces_and_team_agents_default_off():
+    policy = {"workspaces": {"team": {"host": "https://team.example.com"}, "mine": {"host": "https://mine.example.com"}},
+              "roles": {"dev": [{"workspace": "team", "team_agents": True}, {"workspace": "mine"}],
+                        "prod": [{"workspace": "team", "catalogs": ["project"], "warehouse": "w1"}]}}
+    spaces = Workspaces.from_policy(policy, HOME)
+    assert spaces.configured
+    assert spaces.home.roles == ()                       # the server's workspace keeps only control
+    assert spaces.allows_team("team") and not spaces.allows_team("mine")
+    assert spaces.target().name == "team" and spaces.target().catalogs == ("project",) and spaces.target().warehouse_id == "w1"
+
+
+def test_all_roles_on_the_servers_workspace_is_one_workspace():
+    policy = {"workspaces": {"admin": {"host": HOME}},
+              "roles": {"dev": [{"workspace": "admin", "team_agents": True}], "prod": ["admin"]}}
+    spaces = Workspaces.from_policy(policy, HOME)
+    assert not spaces.configured                          # same as no settings
+    assert spaces.home.roles == ("dev", "prod") and spaces.allows_team(None)
+    assert Workspaces.from_policy(None, HOME).allows_team(None)
+
+
+def test_unknown_role_and_workspace_are_reported():
+    from aops.workspaces import check_entries
+    problems = check_entries({"team": {"host": "https://team.example.com"}}, {"control": ["team"], "dev": ["nowhere"]})
+    assert any("control" in p for p in problems) and any("nowhere" in p for p in problems)

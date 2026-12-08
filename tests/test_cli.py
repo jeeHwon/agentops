@@ -103,3 +103,10 @@ def test_a_server_that_does_not_answer_is_one_line(monkeypatch):
     monkeypatch.setattr(server, "_headers", lambda: {})
     with pytest.raises(ValueError, match="aops 서버에 닿지 못했습니다"):
         server.request("GET", "/meta/version")
+
+
+def test_old_custom_edition_reads_as_dbx():
+    from aops.project import edition_of
+    assert edition_of("custom") == "dbx"
+    assert edition_of(None) == "local"
+    assert edition_of("omni") == "omni"

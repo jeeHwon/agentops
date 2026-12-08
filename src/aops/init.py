@@ -15,7 +15,7 @@ config_version = 1
 
 [project]
 name = "{name}"
-edition = "{edition}"              # local | dbx | omni | custom
+edition = "{edition}"              # local | dbx | omni
 
 [agent]
 harness = "{harness}"              # 새 세션의 기본 하네스 (claude | codex). 세션 중 바꾸기: aops session switch

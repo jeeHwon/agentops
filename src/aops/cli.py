@@ -147,7 +147,7 @@ def parser() -> argparse.ArgumentParser:
     init_.add_argument("name")
     init_.add_argument("--type", choices=["skill", "code", "no-code"], default="skill")
     init_.add_argument("--harness", default="claude", help="기본 하네스 (claude, codex)")
-    init_.add_argument("--edition", choices=["local", "dbx", "omni", "custom"], default="local")
+    init_.add_argument("--edition", choices=["local", "dbx", "omni"], default="local")
     init_.add_argument("--approver", action="append", default=[],
                        help="배포 요청을 승인할 사람: 이메일이나 group:<그룹> (여러 번). SPEC.md approvers가 된다")
     init_.add_argument("--framework", choices=list(init.FRAMEWORKS), default=init.FRAMEWORKS[0],
@@ -179,7 +179,7 @@ def parser() -> argparse.ArgumentParser:
     new = actions.add_parser("new", help="새 세션 시작")
     new.add_argument("--harness")
 
-    serve = sub.add_parser("serve", help="aops API 서버 (custom 에디션, /api/v1/docs)")
+    serve = sub.add_parser("serve", help="aops API 서버 (DBX, /api/v1/docs)")
     serve.add_argument("--host", default="127.0.0.1", help="기본 127.0.0.1 (이 PC에서만)")
     serve.add_argument("--port", type=int, default=8000)
     serve.add_argument("--cors-origin", action="append", help="브라우저에서 직접 부를 화면 주소 (여러 번 가능)")

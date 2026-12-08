@@ -161,11 +161,25 @@ function evalBadge(status, verdict) {
   if (["failed", "error", "stale"].includes(status) || !verdict) return badge("validation", status);
   return h("span", { class: `badge ${LABEL.verdict[verdict][1]}` }, { pass: "통과", warn: "주의 있음", fail: "부적합 있음" }[verdict]);
 }
-// More than one workspace (policy workspaces): names, roles, the default production one
+// More than one workspace (settings workspaces + roles): names, roles, the default production one.
+// The older form (roles per workspace, dev·target, default_target) is read too.
 const spaces = () => {
   const pol = state.policy || {};
-  const listed = Object.entries(pol.workspaces || {}).map(([name, w]) => ({ name, ...w }));
-  return { many: listed.length > 0, listed, targets: listed.filter((w) => (w.roles || []).includes("target")), fallback: pol.default_target || null };
+  const roleOf = (r) => (r === "target" ? "prod" : r);
+  const listed = Object.entries(pol.workspaces || {}).map(([name, w]) => ({ name, ...w, roles: (w.roles || []).map(roleOf) }));
+  if (pol.roles) {
+    for (const w of listed) w.roles = [];
+    for (const [role, items] of Object.entries(pol.roles)) {
+      for (const item of [].concat(items || [])) {
+        const ws = listed.find((w) => w.name === (typeof item === "string" ? item : item.workspace));
+        if (ws && !ws.roles.includes(roleOf(role))) ws.roles.push(roleOf(role));
+      }
+    }
+  }
+  const targets = listed.filter((w) => w.roles.includes("prod"));
+  const first = pol.roles && pol.roles.prod ? [].concat(pol.roles.prod)[0] : null;
+  const fallback = (first && (typeof first === "string" ? first : first.workspace)) || pol.default_target || null;
+  return { many: listed.length > 0, listed, targets, fallback };
 };
 const targetOf = (spec) => (spec && spec.target_workspace) || spaces().fallback || (spaces().targets[0] || {}).name || "서버 워크스페이스";
 const UPGRADE = { initial: "첫 배포", major: "major", minor: "minor", patch: "patch", rollback: "되돌리기" };

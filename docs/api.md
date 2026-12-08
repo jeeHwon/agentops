@@ -2,7 +2,7 @@
 
 [README](../README.md) · [개요](overview.md) · [명령어](commands.md) · [프로젝트 폴더](project.md) · [레지스트리·승인](registry.md) · [API](api.md) · [console](console.md) · [앱 밖에 띄우기](container.md) · [여러 워크스페이스](workspaces.md)
 
-`aops serve`가 여는 HTTP API입니다. Custom Front(custom), Omnigent UI, 개발 화면, console 화면이 모두 이 API를 씁니다. dbx 에디션의 명령과 1:1로 맞습니다. 서버를 띄우면 `/api/v1/docs`에서 요청·응답 형식을 보고 바로 호출해 볼 수 있습니다.
+`aops serve`가 여는 HTTP API입니다. console 화면, 조직의 외부 포털, Omnigent 탭, Genie Code 스킬, CLI가 모두 이 API를 씁니다. dbx 에디션의 명령과 1:1로 맞습니다. 서버를 띄우면 `/api/v1/docs`에서 요청·응답 형식을 보고 바로 호출해 볼 수 있습니다.
 
 > 이 문서는 `scripts/api_docs.py`가 코드에서 만듭니다. 손으로 고치지 마세요.
 
@@ -74,8 +74,8 @@
 | `aops doctor --fix` | `POST /api/v1/doctor/fix` |
 | `aops harness list` | `GET /api/v1/harnesses` |
 | `aops harness use` | `PUT /api/v1/projects/{project_id}/harness` |
-| `aops harness install` | 없음: 실행 파일을 그 PC에 설치하는 일이다. custom에서는 Sandbox 이미지로 관리한다 |
-| `aops harness upgrade` | 없음: 실행 파일을 그 PC에서 올리는 일이다. custom에서는 Sandbox 이미지로 관리한다 |
+| `aops harness install` | 없음: 실행 파일을 그 PC에 설치하는 일이다. 서버의 세션은 Sandbox 이미지로 관리한다 |
+| `aops harness upgrade` | 없음: 실행 파일을 그 PC에서 올리는 일이다. 서버의 세션은 Sandbox 이미지로 관리한다 |
 | `aops admin setup` | `GET /api/v1/admin/setup` |
 | `aops admin setup --apply` | `POST /api/v1/admin/setup` |
 | `aops admin policy show` | `GET /api/v1/admin/policies`<br>`GET /api/v1/admin/policies/current` |

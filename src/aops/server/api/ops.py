@@ -1,7 +1,7 @@
 """Checks and harnesses: `aops doctor`, `aops harness list|use`.
 
 Installing or upgrading a harness binary (`aops harness install|upgrade`) changes the machine
-that runs it, so it stays a CLI command. In custom, harnesses run in Databricks Sandbox images.
+that runs it, so it stays a CLI command. On the server, harnesses run in Databricks Sandbox images.
 """
 
 from typing import Literal

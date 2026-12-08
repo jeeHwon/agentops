@@ -18,7 +18,7 @@ class ProjectCreate(BaseModel):
     harness: str = Field("claude", examples=["claude", "codex"], description="`--harness` 기본 하네스")
     framework: Literal["langgraph", "openai"] = Field(
         "langgraph", description="`--framework`: code일 때 Agent Bricks 프레임워크. langgraph(LangGraph) · openai(OpenAI Agents SDK)")
-    edition: Literal["local", "dbx", "omni", "custom"] = "dbx"
+    edition: Literal["local", "dbx", "omni"] = "dbx"
     genie_space_id: str | None = Field(None, description="`--genie`: no_code일 때 가져올 Genie Agent. 없으면 새로 만든다")
     genie_mode: Literal["new", "copy", "move"] | None = Field(
         None, description="no_code: new(테이블로 새로 만들기) · copy(genie_space_id를 에이전트 폴더로 복사) · move(genie_space_id를 에이전트 폴더로 옮기기). "
@@ -42,7 +42,7 @@ class ProjectCreate(BaseModel):
     location: str | None = Field(
         None,
         examples=["/Workspace/Users/me@example.com/aops/price-helper"],
-        description="Workspace 폴더(Git 폴더)나 UC Volume 경로. custom에서는 Sandbox가 여기서 가져간다",
+        description="Workspace 폴더(Git 폴더)나 UC Volume 경로. 서버의 세션은 Sandbox가 여기서 가져간다",
     )
 
 
@@ -103,7 +103,7 @@ class ComponentAdd(BaseModel):
 
 
 class ConfigureRequest(BaseModel):
-    edition: Literal["dbx", "omni", "custom"] = "dbx"
+    edition: Literal["dbx", "omni"] = "dbx"
     dry_run: bool = Field(True, description="`--dry-run`: 확인과 이전 계획만 보여준다")
 
 

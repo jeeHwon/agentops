@@ -18,7 +18,7 @@ PREFIX = "/api/v1"
 WEB = Path(__file__).resolve().parent / "web"
 
 DESCRIPTION = """\
-aops의 dbx 기능을 HTTP로 엽니다. Custom Front(custom), Omnigent UI, 로컬 개발 화면, console 화면이 모두 이 API를 씁니다.
+aops의 dbx 기능을 HTTP로 엽니다. console 화면, 조직의 외부 포털, Omnigent 탭, Genie Code 스킬, CLI가 모두 이 API를 씁니다.
 각 요청 설명의 **CLI**는 같은 일을 하는 명령입니다. 전체 대응표는 `GET /api/v1/meta/commands`에 있습니다.
 
 - **인증:** Databricks OAuth 토큰을 `Authorization: Bearer`로 보냅니다 (사람 U2M, 서비스 M2M).
@@ -48,7 +48,7 @@ def problem(status: int, code: str, title: str, detail: str | None = None, comma
     return JSONResponse(body.model_dump(), status_code=status, media_type="application/problem+json")
 
 
-def create_app(*, edition: str = "custom", cors_origins: list[str] | None = None) -> FastAPI:
+def create_app(*, edition: str = "dbx", cors_origins: list[str] | None = None) -> FastAPI:
     app = FastAPI(
         title="aops API",
         version=__version__,

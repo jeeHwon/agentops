@@ -29,7 +29,7 @@ class SetupPlan(BaseModel):
 
 
 class SetupApply(BaseModel):
-    api_callers: list[str] = Field(default_factory=list, examples=[["group:portal-users", "sp:portal-backend"]], description="custom: Custom Front가 쓸 그룹·서비스 주체. aops 서버 앱의 `CAN USE`를 준다")
+    api_callers: list[str] = Field(default_factory=list, examples=[["group:portal-users", "sp:portal-backend"]], description="외부 포털이 쓸 그룹·서비스 주체. aops 서버 앱의 `CAN_USE`를 준다")
 
 
 class Policy(BaseModel):
