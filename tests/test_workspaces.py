@@ -276,7 +276,7 @@ def test_no_code_production_goes_to_the_target_workspace():
     gate = {"gate_id": "g1", "deployment_id": "d1", "agent_id": "sales", "version": "1.0.0", "decision": "approved",
             "upgrade_type": "initial", "requester": "dev@x.com", "approval_mode": "auto", "target_workspace": "project"}
     report = svc.run_no_code_deploy(gate)
-    assert ("create", "wh-p", "/Workspace/aops/no-code/_production/sales") in calls  # the target's warehouse and root
+    assert ("create", "wh-p", "/Workspace/aops/production/_no_project/sales") in calls  # the target's warehouse and root
     assert report["space_url"] == "https://project.example.com/genie/rooms/" + "p" * 32 and grants == ["p" * 32, "p" * 32]
     statements = svc.sql.atomics[0]
     pointer = next(p for s, p in statements if "agent_production" in s)

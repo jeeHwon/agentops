@@ -88,6 +88,25 @@ def cmd_register(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_archive(args: argparse.Namespace) -> int:
+    """`aops archive`: nothing is deleted; production comes down after approval (at once if nothing is in production)."""
+    server, name = _target(args)
+    row = server.request("POST", f"/agents/{name}/archive-requests", body={"reason": args.reason})
+    if row["status"] == "archived":
+        _say(f"보관: {name} (운영 버전이 없어 바로 보관했습니다)")
+    else:
+        gate = row["gate"]
+        _say(f"보관 요청: {name} (요청 {gate['gate_id']}, {gate['decision']}). 승인되면 운영을 내립니다")
+    return 0
+
+
+def cmd_unarchive(args: argparse.Namespace) -> int:
+    server, name = _target(args)
+    server.request("POST", f"/agents/{name}/unarchive")
+    _say(f"보관을 풀었습니다: {name}. 운영에 다시 내보내려면 aops deploy")
+    return 0
+
+
 def cmd_owner_change(args: argparse.Namespace) -> int:
     """`aops owner-change`: the owner or approver change waiting for the current owner; `--accept`·`--decline`."""
     server, name = _target(args)
@@ -456,6 +475,11 @@ def add_commands(sub: argparse._SubParsersAction) -> dict[str, Any]:
     p.add_argument("--note", "-m", help="등록 사유 (선택): 버전에 남고 Git 커밋 메시지의 제목이 된다")
     p.add_argument("--confirm-owner", action="store_true", help="지금 담당자: SPEC.md의 담당자·지정 승인자 변경을 반영")
     p.add_argument("--yes", "-y", action="store_true", help="바뀐 파일을 보고 묻지 않고 등록")
+    p = sub.add_parser("archive", help="에이전트 보관 요청: 지우지 않음, 운영 중이면 승인 뒤 운영을 내림")
+    p.add_argument("--agent", help="이 폴더 대신 이 에이전트")
+    p.add_argument("--reason", help="보관 사유")
+    p = sub.add_parser("unarchive", help="보관 풀기: 같은 에이전트로 이어 씀 (운영은 다시 배포 요청할 때까지 내려간 채)")
+    p.add_argument("--agent", help="이 폴더 대신 이 에이전트")
     p = sub.add_parser("owner-change", help="확인을 기다리는 담당자·승인자 변경 보기·반영 (지금 담당자·관리자)")
     p.add_argument("--agent", help="이 폴더 대신 이 에이전트")
     q = p.add_mutually_exclusive_group()
@@ -511,7 +535,7 @@ def add_commands(sub: argparse._SubParsersAction) -> dict[str, Any]:
     q = actions.add_parser("policy", help="프로젝트에 정책 지정 (관리자)")
     q.add_argument("project_id")
     q.add_argument("policy", nargs="?", help="정책 이름. 비우면 조직 기본 정책")
-    return {"register": cmd_register, "owner-change": cmd_owner_change, "validate": cmd_validate, "evaluate": cmd_evaluate, "deploy": cmd_deploy, "gates": cmd_gates,
+    return {"register": cmd_register, "owner-change": cmd_owner_change, "archive": cmd_archive, "unarchive": cmd_unarchive, "validate": cmd_validate, "evaluate": cmd_evaluate, "deploy": cmd_deploy, "gates": cmd_gates,
             "approve": cmd_approve, "reject": cmd_reject, "promote": cmd_promote,
             "list": cmd_list, "load": cmd_load, "project": cmd_project}
 

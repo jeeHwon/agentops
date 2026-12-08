@@ -197,6 +197,18 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         people = loads(agent.get("collaborators")) or []
         return self._is_owner(caller, agent) or caller.email in people
 
+    @staticmethod
+    def _not_from_notebook(caller: Caller, command: str) -> None:
+        """Deploy requests, archive requests and granting are made with a button, not from Genie Code (a notebook)."""
+        if caller.via == "notebook":
+            raise ServiceError(403, "use_the_button", "Genie Code(노트북)에서는 배포 요청·보관 요청·권한 주기를 하지 않습니다. "
+                               "console의 에이전트 화면에서 버튼으로 하세요", command)
+
+    @staticmethod
+    def _not_archived(agent: dict[str, Any] | None, command: str) -> None:
+        if (agent or {}).get("lifecycle") == "archived":
+            raise ServiceError(409, "agent_archived", f"보관한 에이전트입니다 ({agent['agent_id']}). 보관을 풀면 이어 씁니다", command)
+
     def _no_personal(self, agent: dict[str, Any] | None, spec: dict[str, Any], command: str) -> None:
         """Personal agents are evaluated on a snapshot of their folder; they are never registered nor deployed."""
         if (agent or {}).get("scope") == "personal" or (not agent and spec.get("scope") == "personal"):
@@ -577,6 +589,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
 
         agent = self.agent(agent_id)
         self._no_personal(agent, spec, "aops register")
+        self._not_archived(agent, "aops register")
         if agent and not self._is_collaborator(caller, agent):
             raise ServiceError(403, "not_collaborator", "그 에이전트의 담당자·협업자만 새 버전을 등록할 수 있습니다", "aops register")
         if agent and agent.get("build_type") and agent["build_type"] != build_type:
@@ -1198,7 +1211,9 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
     # ── deploy ──────────────────────────────────────────────────────────────
 
     def request_deploy(self, caller: Caller, agent_id: str, version: str | None = None, reason: str | None = None) -> dict[str, Any]:
+        self._not_from_notebook(caller, "aops deploy")
         agent = self._agent_or_404(agent_id)
+        self._not_archived(agent, "aops deploy")
         if not self._is_collaborator(caller, agent):
             raise ServiceError(403, "not_collaborator", "담당자·협업자만 배포를 요청할 수 있습니다", "aops deploy")
         self._no_personal(agent, {}, "aops deploy")
@@ -1222,8 +1237,8 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
                                                                               if k in ("owner", "approvers")}}, approvers)
         gate_id = now_id()
         self.sql.run(
-            f"INSERT INTO {self.sql.table('release_gates')} VALUES (:g, :a, :v, :by, :why, current_timestamp(), :up, :p, :vm, NULL, "
-            ":am, :ch, :n, NULL, NULL, 'validating', NULL, NULL, current_timestamp())",
+            f"INSERT INTO {self.sql.table('release_gates')} (gate_id, agent_id, version, requester, reason, requested_at, upgrade_type, policy_version, validation_policy_mode, validation_run_id, approval_mode, approval_channel, required_approvals, itsm_ticket_id, itsm_ticket_url, decision, decision_reason, deployment_id, updated_at, action) VALUES (:g, :a, :v, :by, :why, current_timestamp(), :up, :p, :vm, NULL, "
+            ":am, :ch, :n, NULL, NULL, 'validating', NULL, NULL, current_timestamp(), 'deploy')",
             {"g": gate_id, "a": agent_id, "v": target["version"], "by": caller.email, "why": reason, "up": upgrade,
              "p": policy_version, "vm": policy["validation_mode"], "am": "auto" if plan["auto"] else policy["approval_mode"],
              "ch": policy["approval_channel"], "n": approval.seats(plan["slots"])},
@@ -1479,6 +1494,8 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         return self.gate(gate_id)
 
     def _approved(self, gate: dict[str, Any], actor: str, exception: str | None = None) -> None:
+        if gate.get("action") == "archive":
+            return self._archive_approved(gate, actor, exception)
         deployment_id = now_id()
         if not self.sql.update(f"UPDATE {self.sql.table('release_gates')} SET decision = 'approved', deployment_id = :d, "
                                "updated_at = current_timestamp() WHERE gate_id = :g AND decision = 'pending_approval'",
@@ -1498,6 +1515,123 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         job_run = self._run_job("deploy", gate["gate_id"])
         self.sql.run(f"UPDATE {self.sql.table('deployments')} SET job_run_id = :j WHERE deployment_id = :d",
                      {"j": job_run, "d": deployment_id})
+
+    # ── archive ─────────────────────────────────────────────────────────────
+
+    def request_archive(self, caller: Caller, agent_id: str, reason: str | None = None) -> dict[str, Any]:
+        """Archive an agent: nothing is deleted. With nothing in production it is archived now; otherwise it is a
+        request under the same approval rules as a deploy, and on approval production is taken down (the app
+        stopped, the consumers' access to the UC skills or the production Genie taken back)."""
+        self._not_from_notebook(caller, "aops archive")
+        agent = self._agent_or_404(agent_id)
+        if not self._is_collaborator(caller, agent):
+            raise ServiceError(403, "not_collaborator", "담당자·협업자만 보관을 요청할 수 있습니다", "aops archive")
+        self._not_archived(agent, "aops archive")
+        open_gate = self._open_gate(agent_id)
+        if open_gate:
+            raise gate_open_error(open_gate)
+        production = self.production(agent_id)
+        if not production:
+            self._mark_archived(agent, caller.email, {"reason": reason, "production": None})
+            return {"agent_id": agent_id, "status": "archived", "gate": None}
+        policy_version, policy = self.policy_for(agent)
+        spec = loads(agent.get("spec")) or {}
+        approvers = validate.approvers_of(spec)
+        plan = approval.plan(policy, spec, approvers)
+        gate_id = now_id()
+        self.sql.atomic([
+            (f"INSERT INTO {self.sql.table('release_gates')} (gate_id, agent_id, version, requester, reason, requested_at, upgrade_type, policy_version, validation_policy_mode, validation_run_id, approval_mode, approval_channel, required_approvals, itsm_ticket_id, itsm_ticket_url, decision, decision_reason, deployment_id, updated_at, action) VALUES (:g, :a, :v, :by, :why, current_timestamp(), NULL, :p, "
+             "'exempt', NULL, :am, :ch, :n, NULL, NULL, 'validating', NULL, NULL, current_timestamp(), 'archive')",
+             {"g": gate_id, "a": agent_id, "v": production["current_version"], "by": caller.email, "why": reason, "p": policy_version,
+              "am": "auto" if plan["auto"] else policy["approval_mode"], "ch": policy["approval_channel"], "n": approval.seats(plan["slots"])}),
+            self._event_statement(agent_id, production["current_version"], "gate_requested", caller.email,
+                                  {"gate_id": gate_id, "action": "archive", "approvers": approvers, "plan": plan, "policy": policy.get("name")}),
+        ])
+        self._after_gate(gate_id, None)  # nothing to evaluate: the plan decides
+        return {"agent_id": agent_id, "status": "requested", "gate": self.gate(gate_id)}
+
+    def _archive_approved(self, gate: dict[str, Any], actor: str, exception: str | None = None) -> None:
+        agent = self._agent_or_404(gate["agent_id"])
+        try:
+            down = self.take_down(agent)
+        except Exception as error:
+            self._set_gate(gate["gate_id"], decision_reason=f"운영을 내리지 못했습니다: {type(error).__name__}: {str(error)[:300]}")
+            raise ServiceError(502, "take_down_failed", f"운영을 내리지 못했습니다 ({type(error).__name__}). 다시 승인하면 다시 시도합니다",
+                               "aops archive") from error
+        if not self.sql.update(f"UPDATE {self.sql.table('release_gates')} SET decision = 'approved', updated_at = current_timestamp() "
+                               "WHERE gate_id = :g AND decision = 'pending_approval'", {"g": gate["gate_id"]}):
+            return
+        self.event(gate["agent_id"], gate["version"], "gate_approved", actor,
+                   {"gate_id": gate["gate_id"], "action": "archive", **({"exception": exception} if exception else {})})
+        self._mark_archived(agent, actor, {"gate_id": gate["gate_id"], "reason": gate.get("reason"), "down": down})
+
+    def _mark_archived(self, agent: dict[str, Any], actor: str, detail: dict[str, Any]) -> None:
+        self.sql.atomic([
+            (f"UPDATE {self.sql.table('agents')} SET lifecycle = 'archived', updated_at = current_timestamp() WHERE agent_id = :a",
+             {"a": agent["agent_id"]}),
+            self._event_statement(agent["agent_id"], None, "archive", actor, detail),
+        ])
+
+    def take_down(self, agent: dict[str, Any]) -> list[dict[str, Any]]:
+        """Production off without deleting anything: the production app stopped; the UC skills' and the production
+        Genie's access taken from everyone but the aops service principal."""
+        production = self.production(agent["agent_id"])
+        if not production:
+            return []
+        wc = self.client(production.get("workspace"))
+        kind = agent.get("build_type") or "skill"
+        if kind == "code":
+            wc.apps.stop(production["target"])
+            return [{"app": production["target"], "action": "stopped"}]
+        if kind == "no_code":
+            from databricks.sdk.service.iam import AccessControlRequest, PermissionLevel
+
+            space = production["target"]
+            current = wc.permissions.get("genie", space).access_control_list or []
+            keep, taken = [], []
+            for a in current:
+                level = next((p.permission_level.value for p in (a.all_permissions or []) if not p.inherited), None)
+                who = {k: getattr(a, k) for k in ("group_name", "user_name", "service_principal_name") if getattr(a, k)}
+                if not level or not who:
+                    continue
+                if level == "CAN_RUN":
+                    taken.append(next(iter(who.values())))
+                else:
+                    keep.append(AccessControlRequest(**who, permission_level=PermissionLevel(level)))
+            wc.permissions.set("genie", space, access_control_list=keep)
+            return [{"space_id": space, "action": "can_run_taken", "from": taken}]
+        from databricks.sdk.service.catalog import PermissionsChange, Privilege
+
+        out = []
+        for row in self.version_skills(agent["agent_id"], production["current_version"]):
+            if not row.get("uc_name"):
+                continue
+            try:
+                grants = self.w.grants.get("skill", row["uc_name"]).privilege_assignments or []
+            except Exception as error:
+                if "not found" in str(error).lower() or "NOT_FOUND" in str(error):
+                    continue  # registry only: there is no UC skill to close
+                raise
+            readers = [g.principal for g in grants if any(str(getattr(p, "value", p)) == "READ_VOLUME" for p in (g.privileges or []))]
+            if readers:
+                self.w.grants.update("skill", row["uc_name"], changes=[
+                    PermissionsChange(principal=r, remove=[Privilege.READ_VOLUME]) for r in readers])
+            out.append({"skill": row["uc_name"], "action": "read_taken", "from": readers})
+        return out
+
+    def unarchive(self, caller: Caller, agent_id: str) -> dict[str, Any]:
+        """The same agent again (its history and traces stay one). Production stays down until a deploy request."""
+        agent = self._agent_or_404(agent_id)
+        if not self._is_collaborator(caller, agent):
+            raise ServiceError(403, "not_collaborator", "담당자·협업자만 보관을 풀 수 있습니다", "aops unarchive")
+        if agent.get("lifecycle") != "archived":
+            raise ServiceError(409, "not_archived", "보관한 에이전트가 아닙니다", "aops unarchive")
+        self.sql.atomic([
+            (f"UPDATE {self.sql.table('agents')} SET lifecycle = 'registered', updated_at = current_timestamp() WHERE agent_id = :a",
+             {"a": agent_id}),
+            self._event_statement(agent_id, None, "unarchive", caller.email, {}),
+        ])
+        return {"agent_id": agent_id, "status": "registered"}
 
     def _code_deploy_thread(self, gate_id: str) -> None:
         try:
@@ -1587,19 +1721,31 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
             production = self.production(agent_id)
             live ={s["skill_alias"]: s["skill_sha256"] for s in self.version_skills(agent_id, production["current_version"])} if production else {}
             names, skills = [], []
+            mode = self.settings().get("skill_target") or "auto"  # auto: UC skills when they can be used · registry
+            registry_only = "설정: 레지스트리만" if mode == "registry" else None
             for alias, content in skill_folders(files).items():
                 row = next((s for s in self.version_skills(agent_id, version) if s["skill_alias"] == alias), None)
                 if not row or not row["uc_name"]:
                     continue
-                if not self._skill_exists(row["uc_name"]):
-                    self._create_skill(row["uc_name"])
-                    self._sync_skill(row["uc_name"], content)
-                    action = "created"
-                elif live.get(alias) != row["skill_sha256"] or not production:
-                    self._sync_skill(row["uc_name"], content)
-                    action = "updated"
-                else:
-                    action = "unchanged"  # the content is already this version
+                if registry_only:
+                    skills.append({"uc_name": None, "alias": alias, "action": "registry_only", "files": sorted(content)})
+                    continue
+                try:
+                    if not self._skill_exists(row["uc_name"]):
+                        self._create_skill(row["uc_name"])
+                        self._sync_skill(row["uc_name"], content)
+                        action = "created"
+                    elif live.get(alias) != row["skill_sha256"] or not production:
+                        self._sync_skill(row["uc_name"], content)
+                        action = "updated"
+                    else:
+                        action = "unchanged"  # the content is already this version
+                except Exception as error:
+                    if not skills_unavailable(error):
+                        raise
+                    registry_only = f"UC 스킬을 쓸 수 없음 ({type(error).__name__}: {str(error)[:160]})"
+                    skills.append({"uc_name": None, "alias": alias, "action": "registry_only", "files": sorted(content)})
+                    continue
                 names.append(row["uc_name"])
                 skills.append({"uc_name": row["uc_name"], "action": action, "files": sorted(content)})
             # skills of the old production version that this version no longer has: kept, only reported
@@ -1621,11 +1767,14 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
                 (f"UPDATE {self.sql.table('deployments')} SET status = 'succeeded', target = :t, ended_at = current_timestamp() "
                  "WHERE deployment_id = :d", {"t": ", ".join(names), "d": deployment_id}),
                 self._event_statement(agent_id, version, kind, gate["requester"],
-                                      {"gate_id": gate_id, "previous": previous, "skills": names, "not_in_version": removed}),
+                                      {"gate_id": gate_id, "previous": previous, "skills": names, "not_in_version": removed,
+                                       **({"registry_only": registry_only} if registry_only else {})}),
             ])
             report = {"status": "succeeded", "agent_id": agent_id, "version": version, "previous": previous,
                       "approval_mode": gate.get("approval_mode"), "requester": gate["requester"], "skills": skills,
-                      "not_in_version": removed, "artifact_path": target["artifact_path"]}
+                      "not_in_version": removed, "artifact_path": target["artifact_path"],
+                      **({"notice": f"UC 스킬 없이 배포했습니다 ({registry_only}). 소비자는 aops load로 운영 버전을 받습니다"}
+                         if registry_only else {})}
         except Exception as error:
             self.sql.run(f"UPDATE {self.sql.table('deployments')} SET status = 'failed', detail = parse_json(:d), ended_at = current_timestamp() "
                          "WHERE deployment_id = :id", {"d": {"error": f"{type(error).__name__}: {error}"}, "id": deployment_id})
@@ -1773,9 +1922,12 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
     def promote(self, caller: Caller, agent_id: str, principals: list[str], revoke: bool = False) -> list[dict[str, Any]]:
         from databricks.sdk.service.catalog import PermissionsChange, Privilege
 
+        self._not_from_notebook(caller, "aops promote")
         agent = self._agent_or_404(agent_id)
         if not self._is_owner(caller, agent):
             raise ServiceError(403, "not_owner", "담당자·담당 팀만 권한을 줄 수 있습니다", "aops promote")
+        if not revoke:
+            self._not_archived(agent, "aops promote")
         production = self.production(agent_id)
         if not production:
             raise ServiceError(409, "no_production", "운영 버전이 없습니다. 먼저 aops deploy 하세요", "aops promote")
@@ -1825,6 +1977,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
 
     def load(self, caller: Caller, agent_id: str, version: str | None = None) -> dict[str, Any]:
         agent = self._agent_or_404(agent_id)
+        self._not_archived(agent, "aops load")
         if agent.get("build_type") == "code":  # the production app; the app itself checks CAN_USE
             production = self.production(agent_id)
             if not production:
@@ -1965,6 +2118,13 @@ def next_version(existing: list[str], bump: str | None) -> str:
     if bump == "fix":
         return f"{major}.{minor}.{patch + 1}"
     return f"{major}.{minor + 1}.0"
+
+
+def skills_unavailable(error: Exception) -> bool:
+    """UC skills cannot be used in this workspace (the Beta is off, or the API is not there)."""
+    text = str(error)
+    return any(mark in text for mark in ("FEATURE_DISABLED", "NOT_IMPLEMENTED", "ENDPOINT_NOT_FOUND", "not enabled", "is not supported",
+                                         "Enhanced Unity AI Gateway"))
 
 
 def changed_files(before: dict[str, bytes] | None, after: dict[str, bytes]) -> dict[str, list[str]] | None:

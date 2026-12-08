@@ -56,11 +56,11 @@ class Server:
             client = WorkspaceClient(profile=self.profile)
             return {**client.config.authenticate(), **(self._workspace(client) if outside else {})}
         if outside:
-            client = WorkspaceClient()
-            return {**client.config.authenticate(), **self._workspace(client)}  # the notebook's own token, checked there
+            client = WorkspaceClient()  # the notebook's own token, checked there
+            return {**client.config.authenticate(), **self._workspace(client), "X-Aops-Client": "notebook"}
         if self._token is None:
             self._token = notebook_app_token(self._app().oauth2_app_client_id)
-        return {"Authorization": f"Bearer {self._token}"}
+        return {"Authorization": f"Bearer {self._token}", "X-Aops-Client": "notebook"}
 
     @staticmethod
     def _workspace(client: Any) -> dict[str, str]:

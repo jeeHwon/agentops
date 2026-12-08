@@ -186,6 +186,7 @@ const UPGRADE = { initial: "첫 배포", major: "major", minor: "minor", patch: 
 const EVENT = {
   create: "만들기", register: "등록", validate: "검사(옛)", evaluate: "평가", gate_requested: "배포 요청", gate_approved: "승인", gate_rejected: "반려",
   gate_canceled: "취소", deploy: "운영 반영", rollback: "되돌리기", promote: "권한", load: "가져오기", git: "Git",
+  archive: "보관", unarchive: "보관 풀기", owner_change: "담당자·승인자 변경", collaborators: "협업자 변경", dev_deploy: "개발 배포",
 };
 const MODE = { mandatory: "필수", optional: "선택", exempt: "면제", required: "사람 승인", auto: "자동 승인" };
 const RANK = { fail: 0, unchecked: 1, warn: 2, pass: 3, na: 4 };  // the report lists problems first
@@ -484,6 +485,21 @@ async function agentPage(root, id, params) {
     try { await post(`/agents/${enc(id)}/owner-change`, { accept }); toast(accept ? "담당자·승인자 변경을 반영했습니다" : "변경을 받지 않았습니다", "ok"); render(); }
     catch (e) { fail(e); }
   };
+  const archived = agent.lifecycle === "archived";
+  const archiveBtn = isCollab ? h("button", { class: "btn small", onclick: async () => {
+    if (archived) {
+      try { await post(`/agents/${enc(id)}/unarchive`, {}); toast("보관을 풀었습니다. 운영에 다시 내보내려면 배포를 요청하세요", "ok"); render(); } catch (e) { fail(e); }
+      return;
+    }
+    const why = prompt(agent.production_version ? "보관 사유 (운영 중이라 승인을 받은 뒤 운영을 내립니다)" : "보관 사유 (운영 버전이 없어 바로 보관합니다)");
+    if (why === null) return;
+    try {
+      const r = await post(`/agents/${enc(id)}/archive-requests`, { reason: why.trim() || null });
+      if (r.gate) { toast("보관을 요청했습니다", "ok"); location.hash = `#/gates/${enc(r.gate.gate_id)}`; } else { toast("보관했습니다", "ok"); render(); }
+    } catch (e) { fail(e); }
+  } }, archived ? "보관 풀기" : "보관 요청") : null;
+  const archivedNote = archived ? h("div", { class: "note warn" }, "보관한 에이전트입니다. 운영은 내려가 있고 새 등록·배포 요청·권한 주기·가져오기를 막습니다. ",
+    "아무것도 지우지 않았습니다. 같은 이름으로 다시 쓰려면 보관을 풉니다.") : null;
   const ownerNote = ownerChange ? h("div", { class: "note warn" },
     h("b", {}, "담당자·지정 승인자 변경이 확인을 기다립니다. "), `${ownerChange.proposed_by || ""}가 ${ownerChange.version || ""}을 등록하며 SPEC.md를 바꿨습니다: `,
     ownerLines(ownerChange), " 확인할 때까지 이전 값을 씁니다.",
@@ -519,7 +535,9 @@ async function agentPage(root, id, params) {
         h("button", { class: "btn primary", "data-tour": "act-deploy", disabled: !isOwner || (!noCode && !latest), title: only || (!noCode && !latest ? "먼저 등록하세요" : ""),
           onclick: () => openDeploy(id, versions.items, agent.production_version, null, kind) }, act("deploy")))),
     h("div", { class: "card pad" }, stepper),
+    archivedNote ? h("div", { class: "mt" }, archivedNote) : null,
     ownerNote ? h("div", { class: "mt" }, ownerNote) : null,
+    archiveBtn ? h("div", { class: "row mt-s" }, h("span", { class: "right" }, archiveBtn)) : null,
     h("div", { class: "mt" }, info),
     h("div", { class: "card pad mt" }, tabBar, pane));
   drawTabs();
@@ -1086,7 +1104,8 @@ async function gatePage(root, id) {
       h("dt", {}, "결정"), h("dd", {}, g.decision_reason || (g.approved_by ? `승인 ${g.approved_by === "policy:auto" ? "정책 자동" : g.approved_by}` : "–"))),
     waiting, h("div", { class: "muted mt-s mono", style: "font-size:11.5px" }, `gate ${g.gate_id}${run ? ` · 평가 ${run.validation_run_id}` : ""}`));
   root.replaceChildren(
-    pageHead(`배포 요청 ${g.agent_id} ${g.version}`, `${UPGRADE[g.upgrade_type] || g.upgrade_type} · 요청 ${g.requester} · ${when(g.requested_at)}`, [
+    pageHead(`${g.action === "archive" ? "보관 요청" : "배포 요청"} ${g.agent_id} ${g.version}`,
+      `${g.action === "archive" ? "승인되면 운영을 내림" : UPGRADE[g.upgrade_type] || g.upgrade_type} · 요청 ${g.requester} · ${when(g.requested_at)}`, [
       h("a", { class: "btn", href: `#/agents/${enc(g.agent_id)}` }, "에이전트 보기"),
       open && g.requester === (state.me && state.me.user) ? h("button", { class: "btn danger", onclick: async () => {
         try { await post(`/release-gates/${enc(id)}/cancel`); toast("취소했습니다", "ok"); render(); } catch (e) { fail(e); } } }, "요청 취소") : null], null, "send"),

@@ -31,6 +31,8 @@ GENIE_SKILLS = "/Workspace/.assistant/skills"
 GENIE_SOURCE = "/Workspace/aops/genie"
 # No-code agent folders: the aops service principal makes one per agent and gives its author CAN MANAGE.
 NO_CODE_ROOT = "/Workspace/aops/no-code"
+PROJECTS_ROOT = "/Workspace/aops/projects"  # the default Projects root (settings project_root)
+PRODUCTION_ROOT = "/Workspace/aops/production"
 
 
 def ddl() -> str:
@@ -77,6 +79,11 @@ def add_command(sub: argparse._SubParsersAction) -> None:
     setup.add_argument("--git-owner", help="Git 사본: 에이전트 저장소를 둘 GitHub 조직")
     setup.add_argument("--git-repo-prefix", help="Git 사본: 저장소 이름 = <접두어><agent_id> (기본 aops-)")
     setup.add_argument("--no-git", action="store_true", help="Git 사본을 끈다 (저장소는 그대로 둔다)")
+    setup.add_argument("--skill-target", choices=["auto", "registry"],
+                       help="설정: 스킬 기반의 운영 반영 대상. auto(기본: UC 스킬, 쓸 수 없으면 레지스트리만) · registry(늘 레지스트리만)")
+    setup.add_argument("--project-root", help="설정: Projects 루트 (기본 /Workspace/aops/projects)")
+    setup.add_argument("--project-catalog", help="설정: 프로젝트 스키마를 둘 카탈로그 (기본 운영용 카탈로그)")
+    setup.add_argument("--project-name-pattern", help="설정: 프로젝트 ID 형식 (정규식, 예: ^proj-[a-z0-9]+-[a-z0-9]+-[0-9]{4}$)")
     setup.add_argument("--prod-workspace", metavar="URL", help="운영만 다른 워크스페이스로 나눈다 (흔한 경우). 이름은 prod")
     setup.add_argument("--workspace", action="append", default=None, metavar="NAME=URL;roles=dev,prod[;team_agents][;catalogs=a,b][;warehouse=ID]",
                        help="여러 워크스페이스 (docs/workspaces.md): 개발(dev)·운영(prod) 워크스페이스를 더하거나 바꾼다. 여러 번. "
@@ -319,18 +326,20 @@ def _grant_scope(w: Any, scope: str, sp: str) -> None:
 
 
 def _put_no_code_root(w: Any, sp: str) -> None:
-    """The folder that holds no-code agent folders; the aops service principal manages what is inside."""
+    """The folders the aops service principal manages: the Projects root (project folders), the production root
+    (production Genie, only the service principal edits) and the older no-code root."""
     from databricks.sdk.service.workspace import WorkspaceObjectAccessControlRequest, WorkspaceObjectPermissionLevel
 
-    try:
-        w.workspace.mkdirs(NO_CODE_ROOT)
-        status = w.workspace.get_status(NO_CODE_ROOT)
-        w.workspace.update_permissions("directories", str(status.object_id), access_control_list=[
-            WorkspaceObjectAccessControlRequest(service_principal_name=sp, permission_level=WorkspaceObjectPermissionLevel.CAN_MANAGE)])
-        print(f"  {NO_CODE_ROOT}: 서비스 주체 CAN_MANAGE")
-    except Exception as error:
-        print(f"  aops: {NO_CODE_ROOT}를 준비하지 못했습니다 ({str(error).splitlines()[0][:120]}). "
-              "서버는 서비스 주체의 홈 폴더(/Workspace/Users/<서비스 주체>/aops/no-code)를 대신 씁니다")
+    for root in (PROJECTS_ROOT, PRODUCTION_ROOT, NO_CODE_ROOT):
+        try:
+            w.workspace.mkdirs(root)
+            status = w.workspace.get_status(root)
+            w.workspace.update_permissions("directories", str(status.object_id), access_control_list=[
+                WorkspaceObjectAccessControlRequest(service_principal_name=sp, permission_level=WorkspaceObjectPermissionLevel.CAN_MANAGE)])
+            print(f"  {root}: 서비스 주체 CAN_MANAGE")
+        except Exception as error:
+            print(f"  aops: {root}를 준비하지 못했습니다 ({str(error).splitlines()[0][:120]}). "
+                  "서버는 서비스 주체의 홈 폴더(/Workspace/Users/<서비스 주체>/aops/...)를 대신 씁니다")
 
 
 def _put_genie_skill(w: Any, target: str, text: str) -> None:
@@ -369,6 +378,14 @@ def policy_body(args: argparse.Namespace, current: dict[str, Any] | None) -> dic
     if git:
         body["git"] = git
     body.update(workspace_settings(args, current))
+    from .dbx.service import SETTINGS_KEYS
+
+    for key in SETTINGS_KEYS:  # settings not given here stay as they are
+        if key in (current or {}) and key not in ("git", "workspaces", "roles", "default_target", "default_prod", "workspace_credentials"):
+            body[key] = current[key]
+    for key in ("skill_target", "project_root", "project_catalog", "project_name_pattern"):
+        if getattr(args, key, None):
+            body[key] = getattr(args, key)
     return body
 
 

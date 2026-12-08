@@ -91,7 +91,8 @@ class ReleaseGate(BaseModel):
     app_name: str | None = Field(None, examples=["agent-bricks-price-helper"])
     requester: str = Field(examples=["dev@example.com"])
     requested_at: datetime
-    upgrade_type: Literal["initial", "major", "minor", "patch", "rollback"] = Field(description="요청 시점 운영 버전 대비")
+    action: Literal["deploy", "archive"] = Field("deploy", description="deploy(배포 요청) · archive(보관 요청: 승인되면 운영을 내림)")
+    upgrade_type: Literal["initial", "major", "minor", "patch", "rollback"] | None = Field(None, description="요청 시점 운영 버전 대비 (보관 요청은 비어 있음)")
     validation_policy_mode: Literal["mandatory", "optional", "exempt"]
     approval_mode: Literal["required", "optional", "auto"]
     approval_channel: Literal["console", "external"]
@@ -462,5 +463,32 @@ def folder_zip(files: list[tuple[str, bytes]]) -> bytes:
 
 
 def _gate(row: dict) -> ReleaseGate:
-    return ReleaseGate(**{**row, "required_approvals": int(row.get("required_approvals") or 1),
+    return ReleaseGate(**{**row, "action": row.get("action") or "deploy", "required_approvals": int(row.get("required_approvals") or 1),
                           "approvals": int(row.get("approvals") or 0)})
+
+
+class ArchiveRequest(BaseModel):
+    reason: str | None = Field(None, examples=["서비스 종료"], description="보관 사유")
+
+
+class ArchiveResult(BaseModel):
+    agent_id: str
+    status: Literal["archived", "requested", "registered"] = Field(description="archived: 운영 버전이 없어 바로 보관 · requested: 승인을 기다림 · registered: 보관을 풂")
+    gate: ReleaseGate | None = Field(None, description="보관 요청 (운영 중일 때)")
+
+
+@router.post("/agents/{agent_id}/archive-requests", status_code=201, summary="에이전트 보관 요청", **command("aops archive", DBX, note=(
+    "협업자. 아무것도 지우지 않는다. 운영 버전이 없으면 바로 보관한다. 운영 중이면 배포 요청과 같은 승인 규칙으로 요청하고, 승인되면 "
+    "aops 서비스 주체가 운영을 내린다(운영 앱 멈춤, UC 스킬·운영용 Genie의 소비자 권한 회수). 보관하면 새 등록·배포 요청·권한 주기·가져오기를 막는다. "
+    "Genie Code(노트북)에서 온 요청은 받지 않는다")))
+def archive(agent_id: str, body: ArchiveRequest, request: Request) -> ArchiveResult:
+    svc = service_for("aops archive")
+    row = svc.request_archive(caller_of(request, svc), agent_id, body.reason)
+    return ArchiveResult(**{**row, "gate": _gate(row["gate"]) if row.get("gate") else None})
+
+
+@router.post("/agents/{agent_id}/unarchive", summary="에이전트 보관 풀기", **command("aops unarchive", DBX, note=(
+    "협업자. 같은 에이전트로 이어 쓴다(이력과 트레이스가 하나로 이어짐). 운영은 다시 배포를 요청할 때까지 내려간 채로 둔다")))
+def unarchive(agent_id: str, request: Request) -> ArchiveResult:
+    svc = service_for("aops unarchive")
+    return ArchiveResult(**svc.unarchive(caller_of(request, svc), agent_id))

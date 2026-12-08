@@ -87,7 +87,7 @@ def test_a_notebook_sends_its_own_token_to_a_server_outside_apps(monkeypatch):
     monkeypatch.setattr(client, "in_notebook", lambda: True)
     monkeypatch.setattr(client, "notebook_app_token", lambda audience: pytest.fail("no app token exchange outside Apps"))
     server = client.Server(url="https://aops.example.com")
-    assert server._headers() == {"Authorization": "Bearer notebook-token"} and made == [None]
+    assert server._headers() == {"Authorization": "Bearer notebook-token", "X-Aops-Client": "notebook"} and made == [None]
 
 
 def test_a_server_that_does_not_answer_is_one_line(monkeypatch):

@@ -38,6 +38,7 @@ class Caller:
     # the workspace the token works in (its name in the policy, and its host); None: the server's own
     workspace: str | None = None
     host: str | None = None
+    via: str | None = None  # "notebook": the aops CLI in a notebook cell (Genie Code); None: console, PC CLI, a portal
 
 
 def now_id() -> str:

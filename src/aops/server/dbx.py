@@ -40,6 +40,9 @@ def _same_machine(request: Request) -> bool:
     return client in LOOPBACK and host in LOOPBACK and (origin_host is None or origin_host in LOOPBACK)
 
 
+CLIENT_HEADER = "x-aops-client"  # "notebook" from the aops CLI in a notebook cell (Genie Code)
+
+
 def caller_of(request: Request, svc: Service) -> Caller:
     """Databricks Apps forwards the user's email and token; elsewhere the bearer token tells who it is, or the
     browser login of a server outside Apps (server/auth.py, the session cookie's user token).
@@ -68,7 +71,12 @@ def caller_of(request: Request, svc: Service) -> Caller:
         token = auth[7:] if auth.lower().startswith("bearer ") else None
     if not token and not email and oauth is not None:
         raise ServiceError(401, "login_required", "로그인이 필요합니다", data={"login": "/auth/login"})
-    return svc.identify(token, email, workspace) if workspace else svc.identify(token, email)
+    caller = svc.identify(token, email, workspace) if workspace else svc.identify(token, email)
+    if request.headers.get(CLIENT_HEADER, "").lower() == "notebook":
+        from dataclasses import replace
+
+        caller = replace(caller, via="notebook")
+    return caller
 
 
 def login_kind(request: Request) -> str:

@@ -26,7 +26,8 @@ from .. import package
 from . import genie_rules
 from .base import AGENT_COLUMNS, AGENT_ID, CRITICALITY, SENSITIVITY, VERSION_COLUMNS, Caller, ServiceError, clean_note, gate_open_error, now_id
 
-ROOT = "/Workspace/aops/no-code"  # admin setup makes it and gives the aops service principal CAN MANAGE
+ROOT = "/Workspace/aops/no-code"  # older no-code agent folders (new ones are in their project or my folder)
+PRODUCTION_ROOT = "/Workspace/aops/production"  # production Genie: <root>/<project>/<agent>, only the service principal edits
 PRODUCTION = "_production"  # production spaces: <root>/_production/<agent_id> (an agent id never starts with "_")
 SPACE = "genie/space.json"
 SPACE_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -570,12 +571,14 @@ class NoCodeMixin:
         return space.space_id, "created"
 
     def _production_root(self, agent_id: str, wc: Any) -> str:
-        """<root>/_production/<id> in the production workspace (admin setup makes the root there), else the service
-        principal's home folder in it."""
-        for root in (ROOT, f"/Workspace/Users/{wc.current_user.me().user_name}/aops/no-code"):
+        """/Workspace/aops/production/<project>/<agent> in the production workspace (admin setup makes the root
+        there and only the aops service principal manages it), else the service principal's home folder in it.
+        Not the project folder: participants can edit what is there, and a production Genie edited is production changed."""
+        project = (self.agent(agent_id) or {}).get("project_id") or "_no_project"
+        for root in (PRODUCTION_ROOT, f"/Workspace/Users/{wc.current_user.me().user_name}/aops/production"):
             try:
-                wc.workspace.mkdirs(f"{root}/{PRODUCTION}")
-                return f"{root}/{PRODUCTION}/{agent_id}"
+                wc.workspace.mkdirs(f"{root}/{project}")
+                return f"{root}/{project}/{agent_id}"
             except Exception as error:
                 if "permission" not in str(error).lower() and "denied" not in str(error).lower():
                     raise

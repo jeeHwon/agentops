@@ -219,7 +219,8 @@ def test_cli_inside_a_notebook_exchanges_the_notebook_login(monkeypatch):
     monkeypatch.setattr(client, "notebook_app_token", lambda audience: asked.append(audience) or "tok")
     server = client.Server()
     assert server.url == "https://aops-server-1.aws.databricksapps.com" and server.profile is None
-    assert server._headers() == {"Authorization": "Bearer tok"} and server._headers() == {"Authorization": "Bearer tok"}
+    want = {"Authorization": "Bearer tok", "X-Aops-Client": "notebook"}  # Genie Code: the server takes no deploy request from it
+    assert server._headers() == want and server._headers() == want
     assert asked == ["app-aud"]  # exchanged once per command
 
 
