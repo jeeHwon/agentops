@@ -452,7 +452,15 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
     # ── register ────────────────────────────────────────────────────────────
 
     def register(self, caller: Caller, agent_id: str, data: bytes, version: str | None = None,
-                 bump: str | None = None, source: dict[str, Any] | None = None, note: str | None = None) -> dict[str, Any]:
+                 bump: str | None = None, source: dict[str, Any] | None = None, note: str | None = None,
+                 base_version: str | None = None, confirm_owner: bool = False, dry_run: bool = False) -> dict[str, Any]:
+        """A new version of a team agent.
+
+        `base_version` is the latest version the registering person saw ("" for none): when someone else registered
+        after it, the registration stops so they look again. `dry_run` gives the plan only (the number it would get,
+        the files changed since the last version and a change of owner or approvers) and writes nothing. An owner or
+        approver change in SPEC.md is taken only when the current owner (or an admin) confirms it (`confirm_owner`);
+        from anyone else the version is registered with the registry's values and the change waits for the owner."""
         note = clean_note(note)
         if not AGENT_ID.match(agent_id):
             raise ServiceError(400, "bad_agent_id", "에이전트 이름은 영문 소문자·숫자·하이픈 63자 이하입니다 (첫 글자는 영문 소문자·숫자)", "aops register")
@@ -466,8 +474,11 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         if spec.get("agent_id", agent_id) != agent_id:
             raise ServiceError(400, "agent_id_mismatch", f"SPEC.md의 agent_id({spec.get('agent_id')})가 {agent_id}와 다릅니다")
         build_type = spec.get("build_type", "skill").replace("-", "_")
-        if build_type not in ("skill", "code"):
-            raise ServiceError(501, "not_implemented", "지금은 스킬 기반·코드 기반 에이전트를 등록합니다 (노코드는 준비 중)", "aops register")
+        if build_type not in ("skill", "code", "no_code"):
+            raise ServiceError(400, "bad_build_type", f"알 수 없는 종류입니다: {build_type}", "aops register")
+        if build_type == "no_code" and not (source or {}).get("dev_space_id"):
+            raise ServiceError(400, "no_code_from_genie", "노코드는 파일을 올려 등록하지 않습니다. aops가 개발용 Genie의 지금 정의를 떠서 등록합니다 "
+                               "(파일 없이 등록을 요청하세요)", "aops register")
         if build_type == "code" and ("agent.toml" not in files or "app.yaml" not in files):
             raise ServiceError(400, "not_agent_bricks", "코드 기반은 Agent Bricks 프로젝트입니다 (agent.toml·app.yaml이 있어야 함)", "aops register")
         sha = package.files_sha256(list(files.items()))
@@ -480,11 +491,37 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
             raise ServiceError(409, "build_type_changed", f"{agent_id}는 {agent['build_type']} 에이전트입니다 (SPEC build_type: {build_type}). "
                                "종류를 바꾸려면 새 이름으로 등록하세요", "aops register")
         existing = self.versions(agent_id)
-        if existing and existing[-1]["source_sha256"] == sha:
-            raise ServiceError(409, "unchanged", f"마지막 버전({existing[-1]['version']})과 내용이 같습니다", "aops register")
+        latest = max(existing, key=lambda v: semver(v["version"])) if existing else None
+        if base_version is not None and (latest["version"] if latest else "") != base_version.strip():
+            raise ServiceError(409, "stale_base", f"등록 화면을 연 뒤 다른 사람이 {latest['version'] if latest else '버전'}을 등록했습니다. "
+                               "바뀐 내용을 다시 보고 등록하세요", "aops register",
+                               data={"latest_version": latest["version"] if latest else None})
+        same = next((v for v in existing if v["source_sha256"] == sha), None)
+        if same and not dry_run:
+            raise ServiceError(409, "unchanged", f"이미 등록된 버전({same['version']})과 내용이 같습니다", "aops register",
+                               data={"version": same["version"]})
+        previous = self._version_files(latest) if latest else None
+        if build_type == "no_code" and not version and not bump and previous is not None:
+            # a no-code version: major when the data sources (tables, metric views) change, else minor
+            bump = "major" if nocode.upgrade(nocode.definition_of(previous), nocode.definition_of(files)) == "major" else "minor"
         new_version = version or next_version([v["version"] for v in existing], bump)
         if any(v["version"] == new_version for v in existing):
             raise ServiceError(409, "version_exists", f"{new_version}은 이미 등록된 버전입니다", "aops register")
+        changed = changed_files(previous, files)
+        change = owner_change(agent, spec)
+        may_confirm = bool(agent) and (self._is_owner(caller, agent) or is_admin(caller))
+        if dry_run:
+            return {"agent_id": agent_id, "build_type": build_type, "latest_version": latest["version"] if latest else None,
+                    "version": new_version, "bump": bump or ("initial" if not existing else "minor"), "unchanged": same["version"] if same else None,
+                    "changed_files": changed, "owner_change": change, "may_confirm_owner": may_confirm, "source_sha256": sha}
+        if change and may_confirm and not confirm_owner:
+            raise ServiceError(409, "owner_change_unconfirmed", "SPEC.md의 담당자나 지정 승인자가 레지스트리와 다릅니다. 바뀐 값을 확인하고 "
+                               "다시 등록하세요 (화면의 확인, CLI는 --confirm-owner)", "aops register", data={"owner_change": change})
+        pending = bool(change) and not (may_confirm and confirm_owner)
+        if pending:  # the registry keeps the confirmed values until the owner takes the change
+            spec_registry = {**spec, "owner": agent["owner"], "approvers": validate.approvers_of(loads(agent.get("spec")) or {})}
+        else:
+            spec_registry = spec
 
         # 1. the version zip, written once into the agent's own volume (the project schema for a team agent)
         home = self.version_home(agent, spec, caller)
@@ -504,7 +541,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         fields = {"name": spec.get("name") or agent_id, "desc": spec.get("description"),
                   "group": spec.get("owner_group") or None, "crit": pick(spec.get("service_criticality"), CRITICALITY, "medium"),
                   "sens": pick(spec.get("data_sensitivity"), SENSITIVITY, "internal"),
-                  "sec": spec.get("security_level") or "general", "spec": spec}
+                  "sec": spec.get("security_level") or "general", "spec": spec_registry}
         statements: list[tuple[str, dict[str, Any]]] = []
         if not agent:
             statements.append((
@@ -518,7 +555,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
                 f"UPDATE {self.sql.table('agents')} SET name = :name, description = :desc, owner = coalesce(:owner, owner), "
                 "owner_group = :group, service_criticality = :crit, data_sensitivity = :sens, security_level = :sec, "
                 "spec = parse_json(:spec), updated_at = current_timestamp() WHERE agent_id = :id",
-                {**fields, "id": agent_id, "owner": spec.get("owner") or None}))
+                {**fields, "id": agent_id, "owner": None if pending else spec.get("owner") or None}))
         harness = re.search(r'harness\s*=\s*"(\w+)"', files["aops.toml"].decode("utf-8"))
         statements.append((
             f"INSERT INTO {self.sql.table('agent_versions')} {VERSION_COLUMNS} VALUES (:id, :v, 'registered', :sha, :path, :size, :skills, "
@@ -530,7 +567,12 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
                                {"id": agent_id, "v": new_version, "alias": alias, "uc": uc_name, "sha": hashes[alias],
                                 "src": f"agent/skills/{alias}"}))
         statements.append(self._event_statement(agent_id, new_version, "register", caller.email,
-                                                {"artifact_path": path, "skills": published, "first": not existing, "note": note, **(source or {})}))
+                                                {"artifact_path": path, "skills": published, "first": not existing, "note": note,
+                                                 "base_version": latest["version"] if latest else None, "changed_files": changed,
+                                                 **(source or {})}))
+        if change:
+            statements.append(self._event_statement(agent_id, new_version, "owner_change", caller.email,
+                                                    {**change, "status": "pending" if pending else "confirmed"}))
         try:
             self.sql.atomic(statements)
         except Exception:
@@ -540,13 +582,66 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
                 pass
             raise
         self.set_version_note(agent_id, new_version, note)
-        result = {**self.version(agent_id, new_version), "skills": self.version_skills(agent_id, new_version)}
+        result = {**self.version(agent_id, new_version), "skills": self.version_skills(agent_id, new_version),
+                  "changed_files": changed, "owner_change": {**change, "status": "pending" if pending else "confirmed"} if change else None}
         # 4. Git mirror (when the policy has one): never fails the registration
         synced = self.sync_git(agent_id, caller.email, known={new_version: files})
         if synced is not None:
             records, error = synced
             result["git"] = records.get(new_version) or {"status": "failed", "error": error}
         return result
+
+    def register_no_code(self, caller: Caller, agent_id: str, version: str | None = None, bump: str | None = None,
+                         note: str | None = None, base_version: str | None = None, confirm_owner: bool = False,
+                         dry_run: bool = False) -> dict[str, Any]:
+        """A no-code version: SPEC.md and the dev Genie's definition now, as JSON in a zip like the other kinds."""
+        agent = self._agent_or_404(agent_id)
+        if agent.get("build_type") != "no_code":
+            raise ServiceError(400, "not_no_code", f"{agent_id}는 노코드 에이전트가 아닙니다. 폴더나 zip으로 등록하세요", "aops register")
+        snap = self.no_code_snapshot(agent)
+        data = package.build_entries([(rel, content, 0o644) for rel, content in sorted(snap["files"].items())]).data
+        return self.register(caller, agent_id, data, version, bump, note=note, base_version=base_version, confirm_owner=confirm_owner,
+                             dry_run=dry_run, source={"dev_space_id": snap["genie"]["dev_space_id"], "snapshot_path": snap["path"],
+                                     "diff": nocode.diff(snap["previous"], snap["definition"])})
+
+    def _version_files(self, row: dict[str, Any]) -> dict[str, bytes] | None:
+        """The files of a registered version (None when its zip cannot be read)."""
+        try:
+            return package.read(self.w.files.download(row["artifact_path"]).contents.read())
+        except Exception:
+            return None
+
+    def owner_change_pending(self, agent_id: str) -> dict[str, Any] | None:
+        """The owner or approver change from a registration that waits for the current owner, if any."""
+        row = self.sql.one(f"SELECT version, actor, detail FROM {self.sql.table('agent_events')} WHERE agent_id = :a "
+                           "AND event_type = 'owner_change' ORDER BY event_time DESC LIMIT 1", {"a": agent_id})
+        detail = loads(row.get("detail")) if row else None
+        if not detail or detail.get("status") != "pending":
+            return None
+        return {**detail, "version": row.get("version"), "proposed_by": row.get("actor")}
+
+    def confirm_owner_change(self, caller: Caller, agent_id: str, accept: bool = True) -> dict[str, Any]:
+        """The current owner (or an admin when the owner has left) takes or declines the waiting change."""
+        agent = self._agent_or_404(agent_id)
+        if not (self._is_owner(caller, agent) or is_admin(caller)):
+            raise ServiceError(403, "not_owner", "지금 담당자나 관리자만 담당자·승인자 변경을 확인합니다", "aops owner-change")
+        change = self.owner_change_pending(agent_id)
+        if not change:
+            raise ServiceError(409, "nothing_pending", "확인을 기다리는 담당자·승인자 변경이 없습니다", "aops owner-change")
+        statements: list[tuple[str, dict[str, Any]]] = []
+        if accept:
+            spec = loads(agent.get("spec")) or {}
+            if "owner" in change:
+                spec["owner"] = change["owner"]["after"]
+            if "approvers" in change:
+                spec["approvers"] = change["approvers"]["after"]
+            statements.append((f"UPDATE {self.sql.table('agents')} SET owner = :o, spec = parse_json(:spec), updated_at = current_timestamp() "
+                               "WHERE agent_id = :a", {"a": agent_id, "o": spec.get("owner") or agent["owner"], "spec": spec}))
+        statements.append(self._event_statement(agent_id, change.get("version"), "owner_change", caller.email,
+                                                {k: change[k] for k in ("owner", "approvers") if k in change}
+                                                | {"status": "confirmed" if accept else "declined"}))
+        self.sql.atomic(statements)
+        return {**(self.agent(agent_id) or {}), "owner_change": {**change, "status": "confirmed" if accept else "declined"}}
 
     def set_version_note(self, agent_id: str, version: str, note: str | None) -> None:
         """The registration note on the version row. Apart from the registration (whose record has it too): a registry
@@ -980,7 +1075,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         if open_gate:
             raise gate_open_error(open_gate)
         policy_version, policy = self.policy()
-        approvers = validate.approvers_of(loads(target.get("spec")) or {})
+        approvers = validate.approvers_of(loads(agent.get("spec")) or loads(target.get("spec")) or {})  # the registry's, confirmed by the owner
         self.check_someone_approves(caller, approvers, policy)
         place = self.target_of(loads(target.get("spec")) or {}, agent.get("build_type") or "skill")
         self.registry_ready()  # with workspaces the deploy writes where production is (a skill too: none)
@@ -1694,6 +1789,29 @@ def next_version(existing: list[str], bump: str | None) -> str:
     if bump == "fix":
         return f"{major}.{minor}.{patch + 1}"
     return f"{major}.{minor + 1}.0"
+
+
+def changed_files(before: dict[str, bytes] | None, after: dict[str, bytes]) -> dict[str, list[str]] | None:
+    """Files added, removed and changed against the last version (None for the first version)."""
+    if before is None:
+        return None
+    return {"added": sorted(set(after) - set(before)), "removed": sorted(set(before) - set(after)),
+            "modified": sorted(k for k in set(after) & set(before) if after[k] != before[k])}
+
+
+def owner_change(agent: dict[str, Any] | None, spec: dict[str, Any]) -> dict[str, Any] | None:
+    """The owner or named approvers in SPEC.md that differ from the registry: {"owner": {before, after}, "approvers": ...}."""
+    if not agent:
+        return None
+    known = loads(agent.get("spec")) or {}
+    out: dict[str, Any] = {}
+    wanted = str(spec.get("owner") or "").strip()
+    if wanted and wanted != agent.get("owner"):
+        out["owner"] = {"before": agent.get("owner"), "after": wanted}
+    before, after = validate.approvers_of(known), validate.approvers_of(spec)
+    if sorted(before) != sorted(after):
+        out["approvers"] = {"before": before, "after": after}
+    return out or None
 
 
 def semver(text: str) -> tuple[int, ...]:

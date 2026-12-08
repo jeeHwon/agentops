@@ -49,6 +49,7 @@ COMMANDS: list[Command] = [
     Command("등록·배포", "aops validate"),
     Command("등록·배포", "aops evaluate"),
     Command("등록·배포", "aops register"),
+    Command("등록·배포", "aops owner-change"),
     Command("등록·배포", "aops deploy"),
     Command("등록·배포", "aops deploy --cancel"),
     Command("등록·배포", "aops gates"),

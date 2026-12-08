@@ -313,7 +313,7 @@ ALTER TABLE __SCHEMA__.projects ADD CONSTRAINT projects_origin CHECK (origin IN 
 ALTER TABLE __SCHEMA__.agents DROP CONSTRAINT IF EXISTS agents_scope;
 ALTER TABLE __SCHEMA__.agents ADD CONSTRAINT agents_scope CHECK (scope IS NULL OR scope IN ('personal', 'team'));
 ALTER TABLE __SCHEMA__.agent_events DROP CONSTRAINT IF EXISTS agent_events_type;
-ALTER TABLE __SCHEMA__.agent_events ADD CONSTRAINT agent_events_type CHECK (event_type IN ('create', 'register', 'validate', 'evaluate', 'gate_requested', 'gate_approved', 'gate_rejected', 'gate_canceled', 'deploy', 'rollback', 'promote', 'load', 'git', 'archive', 'unarchive', 'collaborators', 'project_create', 'project_archive', 'project_unarchive', 'participants', 'policy_assign', 'dev_deploy'));
+ALTER TABLE __SCHEMA__.agent_events ADD CONSTRAINT agent_events_type CHECK (event_type IN ('create', 'register', 'validate', 'evaluate', 'gate_requested', 'gate_approved', 'gate_rejected', 'gate_canceled', 'deploy', 'rollback', 'promote', 'load', 'git', 'archive', 'unarchive', 'collaborators', 'project_create', 'project_archive', 'project_unarchive', 'participants', 'policy_assign', 'dev_deploy', 'owner_change'));
 ALTER TABLE __SCHEMA__.agent_version_git DROP CONSTRAINT IF EXISTS agent_version_git_status;
 ALTER TABLE __SCHEMA__.agent_version_git ADD CONSTRAINT agent_version_git_status CHECK (status IN ('synced', 'failed', 'skipped'));
 

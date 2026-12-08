@@ -51,6 +51,9 @@ class AgentStatus(Agent):
     source_missing: bool = Field(False, description="고등급이라 소스 없이 정보만 등록됨 (\"소스 없음\")")
     target_workspace: str | None = Field(None, examples=["project"],
                                          description="운영 워크스페이스 (SPEC.md target_workspace, 없으면 정책 기본. 워크스페이스가 여럿이고 코드·노코드일 때, 에이전트 한 건을 볼 때)")
+    scope: Literal["personal", "team"] | None = Field(None, description="개인용·조직용 (에이전트 한 건을 볼 때)")
+    project_id: str | None = Field(None, examples=["proj-hr-team1-0001"], description="조직용: 속한 프로젝트")
+    collaborators: list[str] = Field(default_factory=list, description="조직용: 협업자 (담당자는 늘 협업자)")
     updated_at: datetime | None = None
 
 
@@ -98,6 +101,40 @@ class AgentVersionDetail(AgentVersion):
     skills: list[AgentVersionSkill] = Field(default_factory=list)
     spec: dict[str, Any] = Field(default_factory=dict, description="등록 때 SPEC.md 스냅샷")
     git: GitRecord | None = Field(None, description="Git 사본 (정책에 git이 있을 때만). 실패해도 등록은 성공")
+    changed_files: "ChangedFiles | None" = Field(None, description="등록 응답: 마지막 버전과 비교해 바뀐 파일 (첫 버전은 비어 있음)")
+    owner_change: "OwnerChange | None" = Field(None, description="등록 응답: SPEC.md의 담당자·지정 승인자 변경. pending이면 지금 담당자의 확인을 기다린다")
+
+
+class ChangedFiles(BaseModel):
+    added: list[str] = Field(default_factory=list)
+    removed: list[str] = Field(default_factory=list)
+    modified: list[str] = Field(default_factory=list)
+
+
+class OwnerChange(BaseModel):
+    owner: dict[str, Any] | None = Field(None, examples=[{"before": "kim@example.com", "after": "lee@example.com"}])
+    approvers: dict[str, Any] | None = Field(None, examples=[{"before": ["group:hr-leads"], "after": ["park@example.com"]}])
+    status: Literal["pending", "confirmed", "declined"] | None = None
+    version: str | None = Field(None, description="이 변경이 들어온 버전")
+    proposed_by: str | None = None
+
+
+class RegistrationPlan(BaseModel):
+    """What a registration would do, before it writes anything (the registration screen shows it and asks)."""
+
+    agent_id: str
+    build_type: str
+    latest_version: str | None = Field(None, description="지금 최신 버전. 등록할 때 base_version으로 돌려보내면 그 뒤 다른 사람의 등록을 막는다")
+    version: str = Field(description="받을 번호")
+    bump: str = Field(examples=["initial", "fix", "minor", "major"])
+    unchanged: str | None = Field(None, description="내용이 같은 버전이 이미 있으면 그 번호 (등록되지 않는다)")
+    changed_files: ChangedFiles | None = None
+    owner_change: OwnerChange | None = None
+    may_confirm_owner: bool = Field(False, description="요청자가 지금 담당자나 관리자라 변경을 바로 확인할 수 있다")
+    source_sha256: str
+
+
+AgentVersionDetail.model_rebuild()
 
 
 class ValidationStep(BaseModel):
@@ -343,8 +380,10 @@ def get_agent(agent_id: str, request: Request) -> AgentStatus:
     svc = service_for(None)
     caller_of(request, svc)
     row = svc.agent_status(agent_id)
+    agent = svc.agent(agent_id) or {}
     return AgentStatus(**{**row, "pending_gates": int(row.get("pending_gates") or 0), "approvers": svc.agent_approvers(agent_id),
-                          "target_workspace": svc.agent_target(agent_id)})
+                          "target_workspace": svc.agent_target(agent_id), "scope": agent.get("scope"), "project_id": agent.get("project_id"),
+                          "collaborators": loads(agent.get("collaborators")) or []})
 
 
 @router.get("/agents/{agent_id}/versions", summary="버전 목록", **command(None, DBX, screen="console 레지스트리"))

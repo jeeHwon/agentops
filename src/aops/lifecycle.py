@@ -28,16 +28,56 @@ def _say(text: str) -> None:
 
 
 def cmd_register(args: argparse.Namespace) -> int:
-    project = _project()
-    archive = package.build(project)
-    _say(f"버전 zip: 파일 {len(archive.files)}개, {len(archive.data):,} bytes, 해시 {archive.sha256[:12]}")
-    row = Server(project).upload(f"/agents/{project.name}/registrations",
-                                 {"version": args.version, "bump": args.bump, "note": getattr(args, "note", None)},
-                                 "archive", f"{project.name}.zip", archive.data)
-    _say(f"등록: {project.name} {row['version']} (상태 {row['status']})")
+    """A new version: the plan first (number, files changed since the last version, owner/approver change), then
+    the registration after a yes. The latest version seen goes along, so someone else's registration in between stops it."""
+    if getattr(args, "agent", None):  # a no-code agent: the server takes the dev Genie's definition now
+        server, name = _target(args)
+        send = lambda path, fields: server.upload(path, fields)  # noqa: E731
+    else:
+        project = _project()
+        server, name = Server(project), project.name
+        archive = package.build(project)
+        _say(f"버전 zip: 파일 {len(archive.files)}개, {len(archive.data):,} bytes, 해시 {archive.sha256[:12]}")
+        send = lambda path, fields: server.upload(path, fields, "archive", f"{name}.zip", archive.data)  # noqa: E731
+    fields = {"version": args.version, "bump": args.bump}
+    plan = send(f"/agents/{name}/registrations/plan", fields)
+    if plan.get("unchanged"):
+        _say(f"이미 등록된 버전({plan['unchanged']})과 내용이 같습니다. 등록하지 않습니다")
+        return 1
+    _say(f"등록할 버전: {name} {plan['version']} (지금 최신 {plan.get('latest_version') or '없음'})")
+    changed = plan.get("changed_files")
+    if changed:
+        for mark, key in (("+", "added"), ("-", "removed"), ("~", "modified")):
+            for rel in changed.get(key) or []:
+                _say(f"  {mark} {rel}")
+        if not any(changed.get(k) for k in ("added", "removed", "modified")):
+            _say("  바뀐 파일 없음 (SPEC 값만 다름)")
+    change = plan.get("owner_change")
+    if change:
+        for key, label in (("owner", "담당자"), ("approvers", "지정 승인자")):
+            if change.get(key):
+                _say(f"  ! {label}: {change[key]['before'] or '-'} → {change[key]['after'] or '-'}")
+        if plan.get("may_confirm_owner") and not args.confirm_owner:
+            _say("  담당자·승인자 변경을 반영하려면 --confirm-owner를 붙이세요")
+            return 1
+        if not plan.get("may_confirm_owner"):
+            _say("  지금 담당자가 확인할 때까지 이전 값을 씁니다 (aops owner-change)")
+    if not args.yes:
+        if not sys.stdin.isatty():
+            _say("확인 없이 등록하려면 --yes를 붙이세요")
+            return 1
+        if input("이대로 등록할까요? [y/N] ").strip().lower() not in ("y", "yes"):
+            _say("등록하지 않았습니다")
+            return 1
+    row = send(f"/agents/{name}/registrations", {**fields, "note": getattr(args, "note", None),
+                                                 "base_version": plan.get("latest_version") or "",
+                                                 "confirm_owner": "true" if args.confirm_owner else None})
+    _say(f"등록: {name} {row['version']} (상태 {row['status']})")
     _say(f"  볼륨: {row['artifact_path']}")
     for skill in row.get("skills") or []:
-        _say(f"  스킬 {skill['skill_alias']} → 배포하면 UC Skill {skill.get('uc_name')}에 반영")
+        _say(f"  스킬 {skill['skill_alias']} → 배포하면 UC 스킬 {skill.get('uc_name')}에 반영")
+    if (row.get("owner_change") or {}).get("status") == "pending":
+        _say("  담당자·승인자 변경은 지금 담당자의 확인을 기다립니다")
     git = row.get("git")
     if git and git["status"] == "synced":
         _say(f"  Git: {git['url']}")
@@ -45,6 +85,25 @@ def cmd_register(args: argparse.Namespace) -> int:
         _say(f"  Git: 올리지 않음 ({git.get('error')})")
     elif git:
         _say(f"  Git 반영 실패: {git.get('error')}\n    등록은 됐습니다. 다음 register나 deploy 때 다시 올립니다")
+    return 0
+
+
+def cmd_owner_change(args: argparse.Namespace) -> int:
+    """`aops owner-change`: the owner or approver change waiting for the current owner; `--accept`·`--decline`."""
+    server, name = _target(args)
+    if not (args.accept or args.decline):
+        change = server.request("GET", f"/agents/{name}/owner-change")
+        if not change:
+            _say("확인을 기다리는 담당자·승인자 변경이 없습니다")
+            return 0
+        _say(f"{name} {change.get('version') or ''}: {change.get('proposed_by') or ''}가 등록하며 바꿈")
+        for key, label in (("owner", "담당자"), ("approvers", "지정 승인자")):
+            if change.get(key):
+                _say(f"  {label}: {change[key]['before'] or '-'} → {change[key]['after'] or '-'}")
+        _say("  반영: aops owner-change --accept · 받지 않음: --decline")
+        return 0
+    row = server.request("POST", f"/agents/{name}/owner-change", body={"accept": bool(args.accept)})
+    _say(f"{name}: {'반영했습니다' if row['status'] == 'confirmed' else '받지 않았습니다'}")
     return 0
 
 
@@ -390,10 +449,18 @@ def cmd_project(args: argparse.Namespace) -> int:
 
 
 def add_commands(sub: argparse._SubParsersAction) -> dict[str, Any]:
-    p = sub.add_parser("register", help="버전 저장 (dbx)")
+    p = sub.add_parser("register", help="버전 저장: 조직용만 (dbx)")
+    p.add_argument("--agent", help="이 폴더 대신 이 에이전트 (노코드: 개발용 Genie의 지금 정의)")
     p.add_argument("--version")
     p.add_argument("--bump", choices=["fix", "minor", "major"])
     p.add_argument("--note", "-m", help="등록 사유 (선택): 버전에 남고 Git 커밋 메시지의 제목이 된다")
+    p.add_argument("--confirm-owner", action="store_true", help="지금 담당자: SPEC.md의 담당자·지정 승인자 변경을 반영")
+    p.add_argument("--yes", "-y", action="store_true", help="바뀐 파일을 보고 묻지 않고 등록")
+    p = sub.add_parser("owner-change", help="확인을 기다리는 담당자·승인자 변경 보기·반영 (지금 담당자·관리자)")
+    p.add_argument("--agent", help="이 폴더 대신 이 에이전트")
+    q = p.add_mutually_exclusive_group()
+    q.add_argument("--accept", action="store_true")
+    q.add_argument("--decline", action="store_true")
     p = sub.add_parser("validate", help="셀프 체크: 형식 검사 (언제든, 기록 안 함, 배포 조건 아님)")
     p.add_argument("--agent", help="서버가 이 에이전트를 점검 (노코드: 개발용 Genie, 그 밖: 등록 버전). 없으면 이 폴더를 바로 점검")
     p.add_argument("--version", help="--agent와 함께: 점검할 등록 버전 (비우면 마지막)")
@@ -444,7 +511,7 @@ def add_commands(sub: argparse._SubParsersAction) -> dict[str, Any]:
     q = actions.add_parser("policy", help="프로젝트에 정책 지정 (관리자)")
     q.add_argument("project_id")
     q.add_argument("policy", nargs="?", help="정책 이름. 비우면 조직 기본 정책")
-    return {"register": cmd_register, "validate": cmd_validate, "evaluate": cmd_evaluate, "deploy": cmd_deploy, "gates": cmd_gates,
+    return {"register": cmd_register, "owner-change": cmd_owner_change, "validate": cmd_validate, "evaluate": cmd_evaluate, "deploy": cmd_deploy, "gates": cmd_gates,
             "approve": cmd_approve, "reject": cmd_reject, "promote": cmd_promote,
             "list": cmd_list, "load": cmd_load, "project": cmd_project}
 

@@ -4,10 +4,10 @@ production Genie space that the aops service principal owns.
 - create: the server makes the agent folder (owned by the aops service principal; the author gets CAN MANAGE),
   writes SPEC.md there, and the author's own token makes the dev Genie space in it (new from tables, a copy of
   a space, or an existing space moved in). The service principal reads the dev space through the folder.
-- deploy request: SPEC.md and the dev definition are snapshotted into the agent volume (checks/<sha>.zip). The
-  Gate checks that snapshot and the deploy Job puts the same snapshot into the production space, so what was
-  checked is what goes out. The version number is given when the deploy succeeds: 1.0.0 first, then major when
-  the data sources change and minor otherwise.
+- register: SPEC.md and the dev definition now, as JSON in a version zip like the other kinds (1.0.0 first, then
+  major when the data sources change and minor otherwise; the person can pick another step). A deploy request
+  without a version registers the dev definition first and asks for that version, so what was evaluated and what
+  goes out is the same registered version. The evaluation checks at its end that the dev definition did not move.
 - promote: CAN RUN on the production space. load: its link (Genie checks CAN RUN itself).
 
 With more than one workspace (aops.workspaces) the dev space and its folder are in the development workspace
@@ -41,7 +41,7 @@ name = "{name}"
 edition = "dbx"
 
 [agent]
-build_type = "no_code"     # 노코드(Genie Agent). 정의는 genie/space.json: 배포 요청 때 개발용 Genie에서 뜬 스냅샷
+build_type = "no_code"     # 노코드(Genie Agent). 정의는 genie/space.json: 등록 때 개발용 Genie에서 뜬 것
 """
 
 TEXT_TEMPLATE = """\
@@ -398,56 +398,23 @@ class NoCodeMixin:
                 "proposed": next_version([v["version"] for v in versions], "major" if change == "major" else None)}
 
     def request_no_code_deploy(self, caller: Caller, agent: dict[str, Any], reason: str | None) -> dict[str, Any]:
-        """Snapshot SPEC.md and the dev definition, then the usual Gate: evaluate → approval → deploy Job."""
-        import threading
-
+        """The dev definition now: the version it already is, or a new version registered first. Then the usual request."""
         agent_id = agent["agent_id"]
         snap = self.no_code_snapshot(agent)
         sha, same, production = snap["sha"], snap["same"], snap["production"]
-        if same:
-            if production and production["current_version"] == same["version"]:
-                raise ServiceError(409, "unchanged", f"운영 버전({same['version']})과 정의·SPEC.md가 같습니다. 개발용 Genie를 고친 뒤 요청하세요", "aops deploy")
-            return self.request_deploy(caller, agent_id, same["version"], reason)  # an earlier version again
+        if same and production and production["current_version"] == same["version"]:
+            raise ServiceError(409, "unchanged", f"운영 버전({same['version']})과 정의·SPEC.md가 같습니다. 개발용 Genie를 고친 뒤 요청하세요", "aops deploy")
         open_gate = self._open_gate(agent_id)
         if open_gate:
-            if (self.gate_snapshot(open_gate["gate_id"]) or {}).get("snapshot_sha256") == sha:
+            known = (self.version(agent_id, open_gate["version"]) or {}).get("source_sha256") or \
+                (self.gate_snapshot(open_gate["gate_id"]) or {}).get("snapshot_sha256")
+            if known == sha:
                 return self.advance(open_gate["gate_id"])  # the same request again: keep following it
             raise gate_open_error(open_gate)
-
-        proposed, change = snap["proposed"], snap["change"]
-        policy_version, policy = self.policy()
-        gate_id = now_id()
-        from .. import validate
-
-        snap_spec = package.front_matter(snap["files"]["SPEC.md"].decode("utf-8", "replace"))
-        approvers = validate.approvers_of(snap_spec)
-        self.check_someone_approves(caller, approvers, policy)
-        place = self.target_of(snap_spec, "no_code")
-        detail = {"gate_id": gate_id, "upgrade_type": change, "snapshot_sha256": sha, "snapshot_path": snap["path"],
-                  "approvers": approvers,
-                  "definition_sha256": genie_rules.definition_hash(snap["definition"]), "dev_space_id": snap["genie"]["dev_space_id"],
-                  "diff": diff(snap["previous"], snap["definition"]), **self.target_detail(place)}
-        self.sql.atomic([
-            (f"INSERT INTO {self.sql.table('release_gates')} VALUES (:g, :a, :v, :by, :why, current_timestamp(), :up, :p, :vm, NULL, "
-             ":am, :ch, :n, NULL, NULL, 'validating', NULL, NULL, current_timestamp())",
-             {"g": gate_id, "a": agent_id, "v": proposed, "by": caller.email, "why": reason, "up": change,
-              "p": policy_version, "vm": policy["validation_mode"], "am": policy["approval_mode"],
-              "ch": policy["approval_channel"], "n": int(policy["required_approvals"])}),
-            self._event_statement(agent_id, proposed, "gate_requested", caller.email, detail),
-        ])
-        # a passed evaluation of this very content (aops evaluate before the request) counts
-        from .service import WITH_REVIEW
-
-        passed = self.sql.one(f"SELECT validation_run_id FROM {self.sql.table('validation_runs')} WHERE agent_id = :a AND source_sha256 = :sha "
-                              f"AND policy_version = :p AND status = 'passed' AND mode = 'job' {WITH_REVIEW} ORDER BY started_at DESC LIMIT 1",
-                              {"a": agent_id, "sha": sha, "p": policy_version})
-        if policy["validation_mode"] == "exempt" or passed:
-            self._after_gate(gate_id, passed["validation_run_id"] if passed else None)
-        else:
-            run = self._start_run(caller, agent_id, proposed, sha)
-            self._set_gate(gate_id, validation_run_id=run["validation_run_id"])
-            threading.Thread(target=self._follow, args=(gate_id,), daemon=True).start()
-        return self.gate(gate_id)
+        if same:
+            return self.request_deploy(caller, agent_id, same["version"], reason)  # an earlier version again
+        row = self.register_no_code(caller, agent_id, note=reason)
+        return self.request_deploy(caller, agent_id, row["version"], reason)
 
     def gate_snapshot(self, gate_id: str) -> dict[str, Any] | None:
         """The snapshot a no-code request was made with (kept in its gate_requested record)."""

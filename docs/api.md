@@ -67,7 +67,8 @@
 | `aops configure` | `POST /api/v1/agents/{agent_id}/configure` |
 | `aops validate` | `POST /api/v1/agents/{agent_id}/validations`<br>`POST /api/v1/no-code/checks` |
 | `aops evaluate` | `POST /api/v1/agents/{agent_id}/evaluations` |
-| `aops register` | `POST /api/v1/agents/{agent_id}/registrations` |
+| `aops register` | `POST /api/v1/agents/{agent_id}/registrations`<br>`POST /api/v1/agents/{agent_id}/registrations/plan` |
+| `aops owner-change` | `GET /api/v1/agents/{agent_id}/owner-change`<br>`POST /api/v1/agents/{agent_id}/owner-change` |
 | `aops deploy` | `POST /api/v1/agents/{agent_id}/deploy-requests` |
 | `aops deploy --cancel` | `POST /api/v1/release-gates/{gate_id}/cancel` |
 | `aops gates` | `GET /api/v1/release-gates` |

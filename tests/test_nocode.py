@@ -130,23 +130,17 @@ def genie_api(definition, calls):
         update_space=lambda space_id, **kw: calls.append(("update", space_id, kw.get("title"))))
 
 
-def test_first_request_snapshots_proposes_1_0_0_and_starts_the_check():
+def test_first_request_registers_the_dev_definition_then_asks_for_that_version():
     workspace = SimpleNamespace(download=lambda path: io.BytesIO(SPEC.encode()))
     svc = service(sql=Sql({"genie_agents": GENIE}), genie=genie_api(DEFINITION, []), workspace=workspace)
     svc.versions, svc.production, svc._open_gate = (lambda a: []), (lambda a: None), (lambda a: None)
-    started = []
-    svc._start_run = lambda caller, agent_id, version, sha: started.append((version, sha)) or {"validation_run_id": "r1"}
-    svc._set_gate = lambda gate_id, **values: None
-    svc._follow = lambda gate_id: None
-    svc.gate = lambda gate_id: {"gate_id": gate_id}
+    registered, asked = [], []
+    svc.register_no_code = lambda caller, agent_id, note=None: registered.append((agent_id, note)) or {"version": "1.0.0"}
+    svc.request_deploy = lambda caller, agent_id, version, reason: asked.append((version, reason))
     svc.request_no_code_deploy(Caller("dev@x.com"), AGENT, "첫 공개")
-    gate_sql, event = svc.sql.atomics[0]
-    assert gate_sql[1]["v"] == "1.0.0" and gate_sql[1]["up"] == "initial"
-    sha = event[1]["d"]["snapshot_sha256"]
-    assert started == [("1.0.0", sha)]
-    path = nocode.snapshot_path("c.s", "sales", sha)
-    assert event[1]["d"]["snapshot_path"] == path and path in svc.w.files.store
-    assert package.files_sha256(list(package.read(svc.w.files.store[path]).items())) == sha
+    assert registered == [("sales", "첫 공개")] and asked == [("1.0.0", "첫 공개")]
+    snap = svc.no_code_snapshot(AGENT)  # what register_no_code puts in the version zip
+    assert snap["path"] in svc.w.files.store and nocode.SPACE in snap["files"]
 
 
 def test_request_equal_to_production_is_refused_and_an_older_version_is_redeployed():

@@ -148,13 +148,13 @@ def test_registration_route_takes_a_zip_or_folder_files(tmp_path, monkeypatch):
     archive = package.build(project).data
     got, notes = [], []
 
-    def register(caller, agent_id, data, version, bump, source=None, note=None):
+    def register(caller, agent_id, data, version, bump, source=None, note=None, **options):
         got.append(package.read(data))
         notes.append(note)
         return {"agent_id": agent_id, "version": "1.0.0", "status": "registered", "source_sha256": "x", "artifact_path": "/v",
                 "size_bytes": len(data), "registered_at": "2026-11-13T00:00:00Z", "spec": "{}", "skills": [], "note": note}
 
-    monkeypatch.setattr(routes, "service_for", lambda command: SimpleNamespace(register=register))
+    monkeypatch.setattr(routes, "service_for", lambda command: SimpleNamespace(register=register, agent=lambda agent_id: None))
     monkeypatch.setattr(routes, "caller_of", lambda request, svc: Caller("dev@x.com"))
     client = TestClient(create_app(edition="dbx"))
     url = "/api/v1/agents/agent-x/registrations"

@@ -20,7 +20,7 @@ from ...dbx.sql import loads
 from ..dbx import caller_of, service_for
 from ..events import ProgressEvent
 from .registry import (AgentVersionDetail, AgentVersionSkill, Deployment, EvalResult, EvaluationProgress, EvaluationRun,
-                       ValidationStep)
+                       OwnerChange, RegistrationPlan, ValidationStep)
 
 router = APIRouter(tags=["검증·등록·배포"])
 
@@ -259,40 +259,98 @@ async def stream_evaluation(validation_run_id: str) -> AsyncIterable[ProgressEve
     yield  # pragma: no cover
 
 
-@router.post("/projects/{agent_id}/registrations", include_in_schema=False, status_code=201)  # the path before projects existed
-@router.post(
-    "/agents/{agent_id}/registrations", status_code=201, summary="버전 저장 (최초 1.0.0)",
-    **command("aops register", DBX, note="검증을 요구하지 않는다(강제는 deploy 요청의 Gate). 에이전트 볼륨에 버전 zip을 한 번만 쓴다. 스킬의 UC Skill은 첫 deploy 때 배포 Job이 만든다(소유 aops 서비스 주체, 읽는 사람 없음). 코드는 UC 모델 버전도 만든다. 노코드는 deploy가 성공할 때 자동 등록한다."),
-)
-def register(
-    agent_id: str, request: Request,
-    archive: UploadFile | None = File(None, description="버전 zip (aops.toml, SPEC.md, agent/…)"),
-    files: list[UploadFile] | None = File(None, description="zip 대신 폴더의 파일들 (filename = 폴더 안 상대 경로). 서버가 `aops register`와 같은 규칙으로 묶는다"),
-    workspace_path: str | None = Form(None, description="zip·파일 대신 워크스페이스 폴더 (/Workspace/...). 서버가 요청자의 토큰으로 읽어 같은 규칙으로 묶는다 (앱의 workspace.workspace 사용자 권한 범위)"),
-    version: str | None = Form(None, description="`--version`. 비우면 register가 매긴다 (최초 1.0.0)"),
-    bump: Literal["fix", "minor", "major"] | None = Form(None, description="버전을 올리는 폭. 비우면 minor"),
-    note: str | None = Form(None, description="`--note`: 등록 사유 (선택, 500자). 버전에 남고 Git 커밋 메시지의 제목이 된다"),
-) -> AgentVersionDetail:
-    svc = service_for("aops register")
+def _registration(agent_id: str, request: Request, archive: UploadFile | None, files: list[UploadFile] | None,
+                  workspace_path: str | None, version: str | None, bump: str | None, note: str | None,
+                  base_version: str | None, confirm_owner: bool, dry_run: bool) -> dict:
+    command_name = "aops register"
+    svc = service_for(command_name)
+    caller = caller_of(request, svc)
+    options = {"note": note, "base_version": base_version, "confirm_owner": confirm_owner, "dry_run": dry_run}
     if workspace_path and archive is None and not files:
-        caller = caller_of(request, svc)
         found, skipped = svc.read_workspace_folder(caller, workspace_path, agent_id)
         data = package.build_entries([(rel, content, 0o644) for rel, content in found]).data
         source = {**svc.workspace_links(caller, workspace_path, dict(found)), "skipped": skipped}
-        row = svc.register(caller, agent_id, data, version, bump, source=source, note=note)
-        skills = [AgentVersionSkill(**s) for s in row.pop("skills", [])]
-        return AgentVersionDetail(**{**row, "created_at": row["registered_at"], "spec": loads(row.get("spec")) or {}}, skills=skills)
+        return svc.register(caller, agent_id, data, version, bump, source=source, **options)
     if archive is not None:
         data = archive.file.read(MAX_UPLOAD + 1)
     elif files:
         data = folder_zip([(f.filename or "", f.file.read(MAX_UPLOAD + 1)) for f in files])
+    elif (svc.agent(agent_id) or {}).get("build_type") == "no_code":
+        return svc.register_no_code(caller, agent_id, version, bump, **options)  # the dev Genie's definition now
     else:
-        raise ServiceError(400, "no_files", "버전 zip(archive), 폴더의 파일(files), 워크스페이스 폴더(workspace_path) 중 하나를 보내세요", "aops register")
+        raise ServiceError(400, "no_files", "버전 zip(archive), 폴더의 파일(files), 워크스페이스 폴더(workspace_path) 중 하나를 보내세요 "
+                           "(노코드는 아무것도 보내지 않음)", "aops register")
     if len(data) > MAX_UPLOAD:
         raise ServiceError(413, "too_large", f"버전은 {MAX_UPLOAD // 2**20}MB까지입니다 (데이터는 UC 테이블·볼륨에 두세요)", "aops register")
-    row = svc.register(caller_of(request, svc), agent_id, data, version, bump, note=note)
+    return svc.register(caller, agent_id, data, version, bump, **options)
+
+
+_ARCHIVE = File(None, description="버전 zip (aops.toml, SPEC.md, agent/…)")
+_FILES = File(None, description="zip 대신 폴더의 파일들 (filename = 폴더 안 상대 경로). 서버가 `aops register`와 같은 규칙으로 묶는다")
+_WORKSPACE = Form(None, description="zip·파일 대신 워크스페이스 폴더 (/Workspace/...). 서버가 요청자의 토큰으로 읽어 같은 규칙으로 묶는다 (앱의 workspace.workspace 사용자 권한 범위). "
+                  "노코드는 셋 다 보내지 않는다: 개발용 Genie의 지금 정의를 뜬다")
+_VERSION = Form(None, description="`--version`. 비우면 register가 매긴다 (최초 1.0.0)")
+_BUMP = Form(None, description="버전을 올리는 폭. 비우면 minor (노코드는 데이터 소스가 바뀌면 major)")
+_NOTE = Form(None, description="`--note`: 등록 사유 (선택, 500자). 버전에 남고 Git 커밋 메시지의 제목이 된다")
+_BASE = Form(None, description="등록 화면을 열 때 본 최신 버전 (없었으면 빈 값). 그 뒤 다른 사람이 등록했으면 409 stale_base")
+_CONFIRM = Form(False, description="`--confirm-owner`: 지금 담당자(또는 관리자)가 SPEC.md의 담당자·지정 승인자 변경을 확인한다")
+
+
+@router.post("/projects/{agent_id}/registrations", include_in_schema=False, status_code=201)  # the path before projects existed
+@router.post(
+    "/agents/{agent_id}/registrations", status_code=201, summary="버전 저장 (최초 1.0.0)",
+    **command("aops register", DBX, note=(
+        "조직용 에이전트만. 검증을 요구하지 않는다(강제는 배포 요청의 평가). 버전 zip을 프로젝트 스키마의 볼륨에 한 번만 쓴다. "
+        "같은 내용(해시)이나 있는 번호는 받지 않는다. 노코드는 개발용 Genie의 지금 정의를 JSON으로 떠서 등록한다. "
+        "base_version을 보내면 그 뒤에 다른 사람이 등록했을 때 막는다. SPEC.md의 담당자·지정 승인자가 레지스트리와 다르면 "
+        "지금 담당자가 확인해야(confirm_owner) 반영하고, 다른 사람이 등록하면 이전 값으로 등록한 뒤 담당자의 확인을 기다린다. "
+        "스킬의 UC 스킬은 첫 배포 때 배포 Job이 만든다.")),
+)
+def register(
+    agent_id: str, request: Request,
+    archive: UploadFile | None = _ARCHIVE, files: list[UploadFile] | None = _FILES, workspace_path: str | None = _WORKSPACE,
+    version: str | None = _VERSION, bump: Literal["fix", "minor", "major"] | None = _BUMP, note: str | None = _NOTE,
+    base_version: str | None = _BASE, confirm_owner: bool = _CONFIRM,
+) -> AgentVersionDetail:
+    row = _registration(agent_id, request, archive, files, workspace_path, version, bump, note, base_version, confirm_owner, False)
     skills = [AgentVersionSkill(**s) for s in row.pop("skills", [])]
     return AgentVersionDetail(**{**row, "created_at": row["registered_at"], "spec": loads(row.get("spec")) or {}}, skills=skills)
+
+
+@router.post(
+    "/agents/{agent_id}/registrations/plan", summary="등록 미리 보기 (쓰지 않음)",
+    **command("aops register", DBX, screen="등록", note=(
+        "등록과 같은 입력으로, 받을 번호·마지막 버전과 비교해 바뀐 파일·담당자와 지정 승인자 변경을 돌려준다. 아무것도 쓰지 않는다. "
+        "화면은 이것을 보여 주고 확인을 받은 뒤 latest_version을 base_version으로 보내 등록한다")),
+)
+def registration_plan(
+    agent_id: str, request: Request,
+    archive: UploadFile | None = _ARCHIVE, files: list[UploadFile] | None = _FILES, workspace_path: str | None = _WORKSPACE,
+    version: str | None = _VERSION, bump: Literal["fix", "minor", "major"] | None = _BUMP,
+) -> RegistrationPlan:
+    return RegistrationPlan(**_registration(agent_id, request, archive, files, workspace_path, version, bump, None, None, False, True))
+
+
+class OwnerChangeDecision(BaseModel):
+    accept: bool = Field(True, description="true: 반영, false: 받지 않음 (레지스트리 값을 그대로 둔다)")
+
+
+@router.get("/agents/{agent_id}/owner-change", summary="확인을 기다리는 담당자·승인자 변경",
+            **command("aops owner-change", DBX, note="담당자가 아닌 협업자가 SPEC.md의 담당자·지정 승인자를 바꿔 등록했을 때. 없으면 null"))
+def get_owner_change(agent_id: str, request: Request) -> OwnerChange | None:
+    svc = service_for("aops owner-change")
+    caller_of(request, svc)
+    change = svc.owner_change_pending(agent_id)
+    return OwnerChange(**change) if change else None
+
+
+@router.post("/agents/{agent_id}/owner-change", summary="담당자·승인자 변경 확인",
+             **command("aops owner-change", DBX, note="지금 담당자나 관리자만(담당자가 떠났을 때). 확인하면 레지스트리의 담당자·지정 승인자를 바꾼다. "
+                       "배포 요청의 지정 승인자는 레지스트리 값을 쓴다"))
+def decide_owner_change(agent_id: str, body: OwnerChangeDecision, request: Request) -> OwnerChange:
+    svc = service_for("aops owner-change")
+    row = svc.confirm_owner_change(caller_of(request, svc), agent_id, body.accept)
+    return OwnerChange(**row["owner_change"])
 
 
 @router.post("/projects/{agent_id}/deploy-requests", include_in_schema=False, status_code=201)  # the path before projects existed

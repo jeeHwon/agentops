@@ -403,6 +403,12 @@ async function agentsPage(root) {
   draw();
 }
 
+function ownerLines(change) {  // "담당자 a → b · 지정 승인자 x → y"
+  const list = (v) => Array.isArray(v) ? (v.join(", ") || "없음") : (v || "없음");
+  return [["owner", "담당자"], ["approvers", "지정 승인자"]].filter(([k]) => change && change[k])
+    .map(([k, label]) => `${label} ${list(change[k].before)} → ${list(change[k].after)}`).join(" · ");
+}
+
 const needsFix = (a) => ["failed", "error", "stale"].includes(a.last_validation) || a.last_review === "fail";
 
 // ── 에이전트 상세 ────────────────────────────────────────────────────────────
@@ -414,15 +420,18 @@ async function agentPage(root, id, params) {
   const kind = agent.build_type;
   const noCode = kind === "no_code";
   const isOwner = state.me && (state.me.user === agent.owner || (agent.owner_group && state.me.groups.includes(agent.owner_group)));
-  const [nc, ws, deploys] = await Promise.all([
+  const isCollab = isOwner || (state.me && (agent.collaborators || []).includes(state.me.user));
+  const personal = agent.scope === "personal";
+  const [nc, ws, deploys, ownerChange] = await Promise.all([
     noCode ? get(`/no-code/agents/${enc(id)}`).catch(() => null) : null,
     noCode ? null : get(`/agents/${enc(id)}/workspace`).catch(() => null),
-    kind === "code" && agent.production_version ? get(`/agents/${enc(id)}/deployments`).catch(() => ({ items: [] })) : null]);
+    kind === "code" && agent.production_version ? get(`/agents/${enc(id)}/deployments`).catch(() => ({ items: [] })) : null,
+    get(`/agents/${enc(id)}/owner-change`).catch(() => null)]);
   const appUrl = deploys ? (deploys.items.find((d) => d.status === "succeeded" && d.app_url) || {}).app_url || null : null;
   const openGate = gates.items.find((g) => ["validating", "pending_approval"].includes(g.decision));
   const lastGate = gates.items[0];
   const link = (url, text) => url ? h("a", { class: "ext", href: url, target: "_blank" }, text, icon("external", 12)) : h("span", { class: "muted" }, "–");
-  const only = isOwner ? "" : "담당자·담당 팀만";
+  const only = isCollab ? "" : "담당자·협업자만";
 
   // the lifecycle at a glance: where this agent is, and the one action of each step
   const stepBtn = (key, onclick, disabled, title) => h("button", { class: "btn small", disabled: !!disabled, title: title || "", onclick }, act(key));
@@ -433,13 +442,14 @@ async function agentPage(root, id, params) {
       act: noCode ? link(nc && nc.dev_url, "Genie에서 열기") : ws ? [link(ws.folder_url, "폴더"), " ", link(ws.open_url, "편집기")] : null },
     { key: "selfcheck", state: "info", title: "셀프 체크", text: "언제든 · 기록 안 함",
       act: stepBtn("selfcheck", () => openSelfCheck(id, noCode ? {} : ws ? { workspace_path: ws.workspace_path } : { version: latest && latest.version }),
-        noCode ? !nc || !nc.dev_space_id || !isOwner : !ws && !latest) },
-    { key: "register", state: noCode ? "na" : latest ? "done" : "wait", title: "등록",
-      text: noCode ? "배포가 성공할 때 버전이 생김" : latest ? `최신 ${latest.version} · ${when(latest.registered_at || latest.created_at)}` : "아직 버전 없음",
-      act: noCode ? null : h("a", { class: "btn small", href: `#/register?agent=${enc(id)}${ws ? `&path=${enc(ws.workspace_path)}` : ""}` }, act("register")) },
+        noCode ? !nc || !nc.dev_space_id || !isCollab : !ws && !latest) },
+    { key: "register", state: personal ? "na" : latest ? "done" : "wait", title: "등록",
+      text: personal ? "개인용은 등록하지 않음" : latest ? `최신 ${latest.version} · ${when(latest.registered_at || latest.created_at)}`
+        : noCode ? "개발용 Genie의 지금 정의를 버전으로" : "아직 버전 없음",
+      act: personal || !isCollab ? null : h("a", { class: "btn small", href: `#/register?agent=${enc(id)}${noCode ? "&genie=1" : ws ? `&path=${enc(ws.workspace_path)}` : ""}` }, act("register")) },
     { key: "evaluate", state: evalState, title: "평가",
       text: agent.last_validation ? evalBadge(agent.last_validation, agent.last_review) : "배포 요청 때 돎 (미리 돌려도 됨)",
-      act: stepBtn("evaluate", () => openEvaluate(id, noCode ? null : latest && latest.version), noCode ? !nc || !nc.dev_space_id || !isOwner : !latest || !isOwner, only) },
+      act: stepBtn("evaluate", () => openEvaluate(id, noCode ? null : latest && latest.version), noCode ? !nc || !nc.dev_space_id || !isCollab : !latest || !isCollab, only) },
     { key: "approve", state: openGate ? (openGate.decision === "pending_approval" ? "warn" : "run") : lastGate && lastGate.decision === "rejected" ? "bad" : lastGate ? "done" : "wait",
       title: "승인", text: openGate ? [badge("decision", openGate.decision), ` ${openGate.version}`] : lastGate ? [badge("decision", lastGate.decision), ` ${lastGate.version}`]
         : agent.approvers.length ? `승인자 ${agent.approvers.join(", ")}` : "승인자: 정책의 승인 그룹",
@@ -466,7 +476,19 @@ async function agentPage(root, id, params) {
         h("dt", {}, "개발 워크스페이스"), h("dd", {}, (noCode ? nc && nc.dev_workspace : ws && ws.workspace) || h("span", { class: "muted" }, "서버 워크스페이스")),
         h("dt", {}, "운영 워크스페이스"), h("dd", {}, kind === "skill" ? h("span", { class: "muted" }, "UC Skill (워크스페이스에 매이지 않음)")
           : (noCode && nc && nc.prod_workspace) || agent.target_workspace || targetOf({}))] : null,
-      h("dt", {}, "내 권한"), h("dd", {}, isOwner ? `담당자 (개발·${noCode ? "" : "등록·"}평가·배포 요청·권한)` : "보기 · 운영 버전 가져오기")));
+      agent.project_id ? [h("dt", {}, "프로젝트"), h("dd", {}, h("a", { href: `#/projects/${enc(agent.project_id)}` }, agent.project_id))] : null,
+      agent.scope === "team" ? [h("dt", {}, "협업자"), h("dd", {}, (agent.collaborators || []).join(", ") || h("span", { class: "muted" }, "담당자만"))] : null,
+      h("dt", {}, "내 권한"), h("dd", {}, isOwner ? "담당자 (등록·평가·배포 요청·협업자·권한)" : isCollab ? "협업자 (등록·평가·배포 요청)" : "보기 · 운영 버전 가져오기")));
+  const decideOwner = async (accept) => {
+    try { await post(`/agents/${enc(id)}/owner-change`, { accept }); toast(accept ? "담당자·승인자 변경을 반영했습니다" : "변경을 받지 않았습니다", "ok"); render(); }
+    catch (e) { fail(e); }
+  };
+  const ownerNote = ownerChange ? h("div", { class: "note warn" },
+    h("b", {}, "담당자·지정 승인자 변경이 확인을 기다립니다. "), `${ownerChange.proposed_by || ""}가 ${ownerChange.version || ""}을 등록하며 SPEC.md를 바꿨습니다: `,
+    ownerLines(ownerChange), " 확인할 때까지 이전 값을 씁니다.",
+    isOwner || (state.me && (state.me.roles || []).includes("admin")) ? h("div", { class: "row mt-s" },
+      h("button", { class: "btn small primary", onclick: () => decideOwner(true) }, "반영"),
+      h("button", { class: "btn small", onclick: () => decideOwner(false) }, "받지 않음")) : null) : null;
 
   const tabs = [["versions", "버전", versions.items.length, "layers"], ["checks", "평가", undefined, "flask"], ["gates", "배포 요청", gates.items.length, "send"],
     ["deploys", "배포", undefined, "live"], ["events", "이력", undefined, "clock"]];
@@ -496,6 +518,7 @@ async function agentPage(root, id, params) {
         h("button", { class: "btn primary", "data-tour": "act-deploy", disabled: !isOwner || (!noCode && !latest), title: only || (!noCode && !latest ? "먼저 등록하세요" : ""),
           onclick: () => openDeploy(id, versions.items, agent.production_version, null, kind) }, act("deploy")))),
     h("div", { class: "card pad" }, stepper),
+    ownerNote ? h("div", { class: "mt" }, ownerNote) : null,
     h("div", { class: "mt" }, info),
     h("div", { class: "card pad mt" }, tabBar, pane));
   drawTabs();
@@ -1106,7 +1129,9 @@ function registerPage(root, params) {
     h("div", { class: "row", style: "justify-content:center" },
       h("button", { class: "btn", onclick: () => folderInput.click() }, icon("folder"), "폴더 고르기"), h("button", { class: "btn", onclick: () => zipInput.click() }, icon("package"), "zip 고르기")),
     folderInput, zipInput);
-  const wsPath = h("input", { type: "text", placeholder: "/Workspace/Users/<나>/aops/<이름>", style: "flex:1", value: params.get("path") || "" });
+  const genie = !!params.get("genie");  // a no-code agent: the dev Genie's definition now, nothing to pick
+  const plan = h("div", {});
+  const wsPath = h("input", { type: "text", placeholder: "<프로젝트 폴더>/<에이전트>", style: "flex:1", value: params.get("path") || "" });
   const wsBox = h("div", { class: "row mt", "data-tour": "reg-ws" }, h("span", { class: "muted" }, "또는 워크스페이스 폴더:"), wsPath,
     h("button", { class: "btn", onclick: () => pickWorkspace() }, "이 폴더로"));
 
@@ -1158,6 +1183,7 @@ function registerPage(root, params) {
 
   function pickedForm() {
     const form = new FormData();
+    if (picked.kind === "genie") return form;
     if (picked.kind === "zip") form.append("archive", picked.zip, picked.zip.name);
     else if (picked.kind === "workspace") form.append("workspace_path", picked.path);
     else picked.files.forEach((f) => form.append("files", f.file, `${picked.name}/${f.rel}`));
@@ -1174,21 +1200,68 @@ function registerPage(root, params) {
     checkBtn.disabled = false;
   }
 
+  function numbering(form) {
+    if (version.value.trim()) form.append("version", version.value.trim()); else if (!genie || bumpPicked) form.append("bump", bump);
+    return form;
+  }
+
+  // 1. the plan: the number it gets, the files changed since the last version, a change of owner or approvers
   async function send() {
-    const form = pickedForm();
-    if (version.value.trim()) form.append("version", version.value.trim()); else form.append("bump", bump);
+    submit.disabled = true;
+    submit.replaceChildren(h("span", { class: "spinner" }), " 확인 중…");
+    try {
+      const r = await api("POST", `/agents/${enc(picked.name)}/registrations/plan`, { form: numbering(pickedForm()) });
+      showPlan(r);
+    } catch (e) { fail(e); }
+    submit.disabled = false;
+    fill(submit, act("register"));
+  }
+
+  function showPlan(r) {
+    if (r.unchanged) {
+      fill(plan, h("div", { class: "note warn mt" }, `이미 등록된 버전(${r.unchanged})과 내용이 같습니다. 고친 뒤 등록하세요.`));
+      return;
+    }
+    const c = r.changed_files;
+    const lines = c ? [["+", "added", "더함"], ["-", "removed", "뺌"], ["~", "modified", "고침"]].flatMap(([m, k, label]) =>
+      (c[k] || []).map((rel) => h("div", { class: `chg ${k}` }, h("span", { class: "mono" }, `${m} ${rel}`), h("span", { class: "muted" }, ` ${label}`)))) : [];
+    const confirm = h("input", { type: "checkbox" });
+    const go = h("button", { class: "btn primary", onclick: () => commit(r, confirm.checked) }, "이대로 등록");
+    fill(plan, h("div", { class: "card pad mt" },
+      h("h2", {}, `등록할 버전: ${r.version}`),
+      h("dl", { class: "kv" },
+        h("dt", {}, "지금 최신"), h("dd", {}, r.latest_version || "없음 (첫 버전)"),
+        h("dt", {}, "바뀐 파일"), h("dd", {}, !c ? "첫 버전" : lines.length ? h("div", { class: "files" }, lines) : "없음 (SPEC 값만 다름)")),
+      h("div", { class: "muted" }, "참여자 누구나 폴더를 고칠 수 있습니다. 내가 고치지 않은 파일이 섞이지 않았는지 보세요."),
+      r.owner_change ? h("div", { class: "note warn mt" }, h("b", {}, "SPEC.md의 담당자·지정 승인자가 바뀌었습니다: "), ownerLines(r.owner_change),
+        r.may_confirm_owner ? h("label", { class: "row mt-s" }, confirm, " 이 변경을 반영합니다 (담당자 확인)")
+          : h("div", { class: "mt-s" }, "지금 담당자가 확인할 때까지 이전 값을 씁니다. 등록은 됩니다.")) : null,
+      h("div", { class: "row mt" }, h("span", { class: "right row" }, h("button", { class: "btn ghost", onclick: () => fill(plan) }, "취소"), go))));
+    if (r.owner_change && r.may_confirm_owner) {
+      go.disabled = true;
+      confirm.onchange = () => { go.disabled = !confirm.checked; };
+    }
+  }
+
+  // 2. the registration, with the latest version seen (someone else's registration in between stops it)
+  async function commit(r, confirmOwner) {
+    const form = numbering(pickedForm());
     if (note.value.trim()) form.append("note", note.value.trim());
+    form.append("base_version", r.latest_version || "");
+    if (confirmOwner) form.append("confirm_owner", "true");
+    fill(plan);
     submit.disabled = true;
     submit.replaceChildren(h("span", { class: "spinner" }), " 등록 중…");
     try {
       const row = await api("POST", `/agents/${enc(picked.name)}/registrations`, { form });
       result.replaceChildren(h("div", { class: "card pad mt" },
         h("div", { class: "row" }, h("h2", { style: "margin:0" }, `등록: ${picked.name} ${row.version}`), badge("version", row.status)),
+        row.owner_change && row.owner_change.status === "pending" ? h("div", { class: "note warn mt" }, "담당자·지정 승인자 변경은 지금 담당자의 확인을 기다립니다.") : null,
         h("dl", { class: "kv mt" },
           row.note ? [h("dt", {}, "사유"), h("dd", {}, row.note)] : null,
           h("dt", {}, "버전 zip"), h("dd", { class: "mono" }, row.artifact_path),
           h("dt", {}, "파일 해시"), h("dd", { class: "mono" }, short(row.source_sha256)),
-          h("dt", {}, "스킬"), h("dd", {}, row.skills.map((s) => h("div", {}, h("b", {}, s.skill_alias), h("span", { class: "muted" }, ` → 배포하면 UC Skill ${s.uc_name || ""}`)))),
+          row.skills.length ? [h("dt", {}, "스킬"), h("dd", {}, row.skills.map((s) => h("div", {}, h("b", {}, s.skill_alias), h("span", { class: "muted" }, ` → 배포하면 UC 스킬 ${s.uc_name || ""}`))))] : null,
           h("dt", {}, "Git"), h("dd", {}, row.git ? (row.git.status === "synced" ? h("a", { href: row.git.url, target: "_blank" }, row.git.url) : `${row.git.status}: ${row.git.error || ""}`) : "–")),
         h("div", { class: "row mt" },
           h("button", { class: "btn", onclick: () => openEvaluate(picked.name, row.version) }, act("evaluate")),
@@ -1200,23 +1273,36 @@ function registerPage(root, params) {
           } }, act("deploy")),
           h("a", { class: "btn ghost", href: `#/agents/${enc(picked.name)}` }, "에이전트 보기 →"))));
       toast(`등록: ${picked.name} ${row.version}`, "ok");
-    } catch (e) { fail(e); }
+    } catch (e) {
+      if (e.code === "stale_base") toast("그사이 다른 사람이 등록했습니다. 다시 확인하세요", "bad", e.message);
+      else fail(e);
+    }
     submit.disabled = false;
     fill(submit, act("register"));
   }
 
+  let bumpPicked = false;  // no-code: unless picked, the server proposes (major when the data sources change)
   const bumpSeg = h("div", { class: "seg" }, [["fix", "fix (1.0.x)"], ["minor", "minor (1.x.0)"], ["major", "major (x.0.0)"]].map(([v, label]) =>
-    h("button", { class: v === bump ? "on" : "", onclick: (e) => { bump = v; bumpSeg.querySelectorAll("button").forEach((b) => b.classList.remove("on")); e.target.classList.add("on"); } }, label)));
+    h("button", { class: v === bump && !genie ? "on" : "", onclick: (e) => { bump = v; bumpPicked = true; bumpSeg.querySelectorAll("button").forEach((b) => b.classList.remove("on")); e.target.classList.add("on"); } }, label)));
   if (params.get("path")) pickWorkspace();
+  if (genie && expected) {
+    picked = { kind: "genie", name: expected };
+    info.replaceChildren(h("div", { class: "card pad mt" }, h("dl", { class: "kv" },
+      h("dt", {}, "에이전트"), h("dd", {}, h("b", {}, expected)),
+      h("dt", {}, "보낼 것"), h("dd", {}, "개발용 Genie의 지금 정의와 SPEC.md (aops가 떠서 JSON으로 저장)"))));
+    submit.disabled = false;
+  }
   root.replaceChildren(
-    pageHead(expected ? `${expected} 새 버전 등록` : "폴더·zip 등록", expected ? "작업 폴더나 PC 폴더·zip으로 새 버전을 저장합니다" : "PC 폴더·zip·워크스페이스 폴더를 버전으로 저장합니다. 처음이면 에이전트가 생깁니다", [], "aops register", "upload"),
-    h("div", { class: "card pad" }, drop, wsBox, info,
+    pageHead(expected ? `${expected} 새 버전 등록` : "폴더·zip 등록", genie ? "개발용 Genie의 지금 정의를 버전으로 저장합니다"
+      : expected ? "작업 폴더나 PC 폴더·zip으로 새 버전을 저장합니다" : "조직용 에이전트의 PC 폴더·zip·워크스페이스 폴더를 버전으로 저장합니다", [], "aops register", "upload"),
+    h("div", { class: "card pad" }, genie ? null : drop, genie ? null : wsBox, info,
       h("div", { class: "grid two mt", "data-tour": "reg-version" },
-        h("div", { class: "field" }, h("span", {}, "버전 올리는 폭"), bumpSeg, h("small", {}, "처음 등록은 1.0.0")),
+        h("div", { class: "field" }, h("span", {}, "버전 올리는 폭"), bumpSeg, h("small", {}, genie ? "고르지 않으면 데이터 소스가 바뀐 경우 major, 아니면 minor. 처음은 1.0.0" : "처음 등록은 1.0.0")),
         h("label", { class: "field" }, h("span", {}, "또는 버전 직접"), version)),
       h("label", { class: "field", "data-tour": "reg-note" }, h("span", {}, "사유"), note, h("small", {}, "버전 기록과 Git 커밋 메시지에 남습니다")),
-      h("div", { class: "row" }, h("span", { class: "muted" }, "등록은 버전을 저장할 뿐입니다. 평가와 승인은 배포 요청 때 합니다."),
-        h("span", { class: "right row" }, checkBtn, submit))),
+      h("div", { class: "row" }, h("span", { class: "muted" }, "등록 전에 받을 번호와 바뀐 파일을 보여 줍니다. 평가와 승인은 배포 요청 때 합니다."),
+        h("span", { class: "right row" }, genie ? null : checkBtn, submit)),
+      plan),
     result);
 }
 
