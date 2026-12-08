@@ -213,12 +213,16 @@ SPEC = nocode_files(["project.sales.orders"])["SPEC.md"].decode()
 DEFINITION = {"version": 2, "data_sources": {"tables": [{"identifier": "project.sales.orders"}]}}
 
 
+def missing(path):
+    raise FileNotFoundError(path)
+
+
 def test_no_code_is_made_in_the_requesters_dev_workspace():
     calls, sent = [], []
     personal = SimpleNamespace(
         config=SimpleNamespace(host="https://personal.example.com"),
         current_user=SimpleNamespace(me=lambda: SimpleNamespace(user_name="sp-1")),
-        workspace=SimpleNamespace(mkdirs=lambda path: calls.append(("mkdirs", path)), get_status=lambda path: SimpleNamespace(object_id=7),
+        workspace=SimpleNamespace(mkdirs=lambda path: calls.append(("mkdirs", path)), get_status=lambda path: SimpleNamespace(object_id=7) if ('mkdirs', path) in calls else missing(path),
                                   update_permissions=lambda *a, **k: calls.append(("share",)),
                                   upload=lambda path, data, format=None, overwrite=False: calls.append(("upload", path))),
         genie=SimpleNamespace(get_space=lambda *a, **k: SimpleNamespace(serialized_space="{}")))
@@ -234,7 +238,7 @@ def test_no_code_is_made_in_the_requesters_dev_workspace():
         svc.create_no_code(caller, {"name": "sales", "description": "매출", "tables": ["project.sales.orders"]})
     assert error.value.code == "no_warehouse"
     row = svc.create_no_code(caller, {"name": "sales", "description": "매출", "tables": ["project.sales.orders"], "warehouse_id": "wh-me"})
-    assert ("mkdirs", "/Workspace/aops/no-code/sales") in calls and sent[0][0] == "https://personal.example.com"
+    assert ("mkdirs", "/Workspace/Users/dev@x.com/aops/sales") in calls and sent[0][0] == "https://personal.example.com"
     genie_insert = svc.sql.atomics[0][1]
     assert "dev_workspace" in genie_insert[0] and genie_insert[1]["ws"] == "personal"
     assert row["dev_url"].startswith("https://personal.example.com/genie/rooms/")

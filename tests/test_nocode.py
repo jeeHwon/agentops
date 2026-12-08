@@ -232,11 +232,15 @@ def test_dev_space_is_made_with_the_authors_token_only():
     assert error.value.code == "genie_failed" and error.value.status == 403  # the author's own rights: no fallback
 
 
+def missing(path):
+    raise FileNotFoundError(path)  # the workspace has no such object yet
+
+
 def test_create_writes_folder_spec_space_and_rows():
     calls = []
     workspace = SimpleNamespace(
         mkdirs=lambda path: calls.append(("mkdirs", path)),
-        get_status=lambda path: SimpleNamespace(object_id=42),
+        get_status=lambda path: SimpleNamespace(object_id=42) if ('mkdirs', path) in calls else missing(path),
         update_permissions=lambda kind, object_id, access_control_list: calls.append(("share", [a.as_dict() for a in access_control_list])),
         upload=lambda path, data, format=None, overwrite=False: calls.append(("upload", path, data.read().decode())))
     svc = service(genie=SimpleNamespace(get_space=lambda *a, **k: SimpleNamespace(serialized_space="{}")), workspace=workspace)
@@ -248,13 +252,14 @@ def test_create_writes_folder_spec_space_and_rows():
         svc.create_no_code(Caller("dev@x.com", "t"), {"name": "sales", "description": "매출", "tables": ["orders"]})
     row = svc.create_no_code(Caller("dev@x.com", "t"), {"name": "sales", "display_name": "매출", "description": "지역별 매출",
                                                          "tables": ["main.s.orders"], "owner_group": "team", "consumer_group": "analysts"})
-    assert ("mkdirs", "/Workspace/aops/no-code/sales") in calls
+    assert ("mkdirs", "/Workspace/Users/dev@x.com/aops/sales") in calls     # personal: my own folder
     share = next(c for c in calls if c[0] == "share")[1]
     assert {"user_name": "dev@x.com", "permission_level": "CAN_MANAGE"} in share and {"group_name": "team", "permission_level": "CAN_MANAGE"} in share
     spec = package.front_matter(next(c for c in calls if c[0] == "upload")[2])
     assert spec["build_type"] == "no_code" and spec["consumer_group"] == "analysts" and spec["owner"] == "dev@x.com"
     method, path, body = sent[0]
-    assert (method, path) == ("POST", "/api/2.0/genie/spaces") and body["parent_path"] == "/Workspace/aops/no-code/sales"
+    assert (method, path) == ("POST", "/api/2.0/genie/spaces") and body["parent_path"] == "/Workspace/Users/dev@x.com/aops/sales"
+    assert spec["scope"] == "personal"
     assert body["title"] == "매출 (개발)" and body["warehouse_id"] == "wh1"
     assert json.loads(body["serialized_space"])["data_sources"]["tables"] == [{"identifier": "main.s.orders"}]
     agents, genie_row, event = svc.sql.atomics[0]

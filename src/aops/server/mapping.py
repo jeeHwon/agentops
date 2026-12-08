@@ -36,6 +36,13 @@ COMMANDS: list[Command] = [
     Command("개발", "aops memory forget"),
     Command("개발", "aops add"),
     Command("개발", "aops remove"),
+    Command("프로젝트", "aops project list"),
+    Command("프로젝트", "aops project create"),
+    Command("프로젝트", "aops project show"),
+    Command("프로젝트", "aops project participants"),
+    Command("프로젝트", "aops project archive"),
+    Command("프로젝트", "aops project unarchive"),
+    Command("프로젝트", "aops project policy"),
     Command("찾기·가져오기", "aops list"),
     Command("찾기·가져오기", "aops load"),
     Command("등록·배포", "aops configure"),
@@ -118,7 +125,7 @@ def markdown(app: FastAPI) -> str:
         "`…/events`(SSE)는 설계입니다: Databricks Apps 앞단이 오래 열린 응답·스트림을 끊을 수 있으므로, 10초 이하 간격으로 신호를 보내고 끊기면 `Last-Event-ID`로 이어 받게 합니다.",
         "- **실행 스트림:** 턴 실행 스트림은 AG-UI 이벤트입니다(`threadId`=세션, `runId`=턴). aops만의 정보는 `CUSTOM` 이벤트(`aops.handoff`, `aops.skill`, `aops.guardrail`, `aops.usage`)로 옵니다.",
         "- **값:** 상태·종류 같은 열거형은 영문 코드입니다. 한글 표시는 화면이 붙입니다.",
-        "- **지금 상태:** dbx 에디션의 스킬·코드·노코드 흐름은 aops 서버가 실제로 처리합니다: 만들기(`POST /projects`, `POST /projects/template`), "
+        "- **지금 상태:** dbx 에디션의 스킬·코드·노코드 흐름은 aops 서버가 실제로 처리합니다: 프로젝트(`/projects`), 만들기(`POST /agents`, `POST /agents/template`), "
         "셀프 체크 `validate`(`POST …/validations`, 기록 안 함), 등록 `register`, 평가 Gate `evaluate`(`POST …/evaluations`, `GET /evaluations/{id}`: 내용 검토 리포트 포함, 진행 `GET /evaluations/{id}/progress`), "
         "배포 `deploy`(`POST …/deploy-requests`, `GET /release-gates/{id}`)와 승인(리포트 확인)·반려·취소, `promote`, `list`, `load`, 레지스트리 조회(에이전트·버전·평가·배포·운영 버전·이력), "
         "노코드 점검·링크, 만들기 화면 목록(내 테이블·warehouse·Genie 스페이스, 승인자 찾기), 정책, 평가 프롬프트, 내 계정. 나머지(하네스 실행 경로, 세션, 모니터 등)는 요청·응답 형식만 정해져 있고 `501`을 돌려줍니다. "

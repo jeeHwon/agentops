@@ -94,13 +94,8 @@ class UserSpaceMixin:
             self.target_of(spec, kind)  # a production workspace of the policy, or 409 now rather than at the deploy request
         if scope == "team":
             project = self.team_agent_project(caller, project_id, "aops init")
-            others = [c for c in collaborators or [] if c and c != caller.email]
-            if others:
-                editors = self.editors(project["project_id"])
-                outside = [c for c in others if c not in editors]
-                if outside:
-                    raise ServiceError(400, "not_participant", f"협업자는 프로젝트 참여자 중에서 고릅니다: {', '.join(outside)}", "aops init")
-            spec = {**spec, "scope": "team", "project": project["project_id"], "collaborators": [caller.email] + others}
+            people = self.team_collaborators(caller, project["project_id"], collaborators, "aops init")
+            spec = {**spec, "scope": "team", "project": project["project_id"], "collaborators": people}
             target = f"{project['folder_path']}/{name}"
         else:
             spec = {**spec, "scope": "personal"}

@@ -68,13 +68,13 @@ class UsageRate(BaseModel):
     runs: int = Field(examples=[3])
 
 
-@router.post("/projects/{project_id}/batches", status_code=202, summary="비교 실행 시작", **command("aops run <질문 파일>", ALL))
-def create_batch(project_id: str, body: BatchCreate) -> Batch:
+@router.post("/agents/{agent_id}/batches", status_code=202, summary="비교 실행 시작", **command("aops run <질문 파일>", ALL))
+def create_batch(agent_id: str, body: BatchCreate) -> Batch:
     raise todo("aops run <질문 파일>")
 
 
-@router.get("/projects/{project_id}/batches", summary="비교 실행 목록", **command(None, ALL, screen="개발 화면 Batch"))
-def list_batches(project_id: str, cursor: str | None = None) -> Page[BatchSummary]:
+@router.get("/agents/{agent_id}/batches", summary="비교 실행 목록", **command(None, ALL, screen="개발 화면 Batch"))
+def list_batches(agent_id: str, cursor: str | None = None) -> Page[BatchSummary]:
     raise todo(None)
 
 

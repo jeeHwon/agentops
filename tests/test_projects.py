@@ -61,7 +61,7 @@ class Sql:
         return list(self.rows.values()) if "FROM c.s.projects" in statement else []
 
     def atomic(self, statements):
-        self.statements.extend(s for s, _ in statements)
+        self.statements.extend(f"{s} {p}" for s, p in statements)
 
 
 def service(policy=None, rows=None, folders=()):
@@ -133,3 +133,58 @@ def test_team_agent_goes_into_the_project_folder_and_collaborators_are_participa
     assert outside.value.code == "not_participant"
     row = svc.create_in_workspace(ME, "skill", "hr-bot", {"SPEC.md": b"x"}, {}, scope="team", project_id="proj-hr", collaborators=["kim@x.com"])
     assert row["workspace_path"] == "/Workspace/aops/projects/proj-hr/hr-bot" and row["scope"] == "team" and row["project"] == "proj-hr"
+
+
+def _zip(spec_lines):
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("aops.toml", 'name = "hr-bot"\nharness = "claude"\n')
+        z.writestr("SPEC.md", "---\n" + "\n".join(spec_lines) + "\n---\n")
+        z.writestr("agent/instructions.md", "hi")
+        z.writestr("agent/skills/faq/SKILL.md", "---\nname: faq\ndescription: x\n---\n")
+    return buf.getvalue()
+
+
+def registering(agent):
+    svc = service(rows={"proj-hr": {"project_id": "proj-hr", "status": "active", "schema_full_name": "pc.proj_hr"}})
+    svc.agent = lambda agent_id: agent
+    svc.versions = lambda agent_id: []
+    uploads = []
+    svc.w.files = SimpleNamespace(upload=lambda path, data, overwrite=False: uploads.append(path), delete=lambda path: None)
+    svc._event_statement = lambda *a: ("event", {})
+    svc.set_version_note = lambda *a: None
+    svc.version = lambda agent_id, v: {"version": v}
+    svc.version_skills = lambda agent_id, v: []
+    svc.sync_git = lambda *a, **k: None
+    return svc, uploads
+
+
+def test_personal_agents_are_not_registered():
+    svc, _ = registering({"agent_id": "hr-bot", "owner": "me@x.com", "scope": "personal", "build_type": "skill"})
+    with pytest.raises(ServiceError) as personal:
+        svc.register(ME, "hr-bot", _zip(["agent_id: hr-bot", "build_type: skill"]))
+    assert personal.value.code == "personal_agent"
+
+
+def test_team_versions_and_uc_skills_live_in_the_project_schema():
+    svc, uploads = registering({"agent_id": "hr-bot", "owner": "boss@x.com", "scope": "team", "project_id": "proj-hr",
+                                "build_type": "skill", "collaborators": ["me@x.com"]})
+    svc.register(ME, "hr-bot", _zip(["agent_id: hr-bot", "build_type: skill"]))   # a collaborator, not the owner
+    assert uploads == ["/Volumes/pc/proj_hr/hr-bot/1.0.0.zip"]
+    assert any("CREATE VOLUME IF NOT EXISTS pc.proj_hr.`hr-bot`" in s for s in svc.sql.statements)
+    assert any("pc.proj_hr.hr-bot__faq" in s for s in svc.sql.statements)    # the UC skill it will be, same schema
+    stranger = Caller("x@x.com", "tok", [])
+    with pytest.raises(ServiceError) as no:
+        svc.register(stranger, "hr-bot", _zip(["agent_id: hr-bot", "build_type: skill"]))
+    assert no.value.code == "not_collaborator"
+
+
+def test_archived_projects_take_no_new_deploy_requests():
+    svc = service(rows={"proj-hr": {"project_id": "proj-hr", "status": "archived"}})
+    agent = {"agent_id": "hr-bot", "owner": "me@x.com", "scope": "team", "project_id": "proj-hr", "build_type": "skill"}
+    svc._agent_or_404 = lambda agent_id: agent
+    with pytest.raises(ServiceError) as closed:
+        svc.request_deploy(ME, "hr-bot", "1.2.0")
+    assert closed.value.code == "project_archived"

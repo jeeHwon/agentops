@@ -261,7 +261,7 @@ async function download(path, filename) {
 // ── layout ─────────────────────────────────────────────────────────────────
 
 const NAV = [
-  ["작업", [["agents", "grid", "에이전트"], ["gates", "inbox", "배포 요청함"]]],
+  ["작업", [["projects", "folder", "프로젝트"], ["agents", "grid", "에이전트"], ["gates", "inbox", "배포 요청함"]]],
   ["도구", [["register", "upload", "폴더·zip 등록"], ["genie", "sparkle", "Genie 점검"]]],
   ["관리", [["policy", "sliders", "정책·평가 프롬프트"]]],
   ["도움말", [["help", "compass", "튜토리얼·가이드"], ["guide", "terminal", "CLI·Genie Code"]]],
@@ -326,6 +326,10 @@ async function render() {
       case "gates":
         if (parts[1]) { show("gates", [h("a", { href: "#/gates" }, "배포 요청함"), "/", h("b", { class: "mono" }, parts[1].slice(0, 12))], body); await gatePage(body, parts[1]); }
         else { show("gates", [h("b", {}, "배포 요청함")], body); await gatesPage(body, params); }
+        break;
+      case "projects":
+        if (parts[1]) { show("projects", [h("a", { href: "#/projects" }, "프로젝트"), "/", h("b", {}, parts[1])], body); await projectPage(body, parts[1]); }
+        else { show("projects", [h("b", {}, "프로젝트")], body); await projectsPage(body); }
         break;
       case "register": show("register", [h("b", {}, "폴더·zip 등록")], body); registerPage(body, params); break;
       case "new": show("new", [h("b", {}, "새 에이전트")], body); newPage(body, params); break;
@@ -627,7 +631,7 @@ async function openSelfCheck(id, fields) {
   const form = new FormData();
   Object.entries(fields || {}).forEach(([k, v]) => v && form.append(k, v));
   try {
-    const r = await api("POST", `/projects/${enc(id)}/validations`, { form });
+    const r = await api("POST", `/agents/${enc(id)}/validations`, { form });
     m.body.replaceChildren(
       h("div", { class: "row" }, h("b", {}, r.source), badge("validation", r.status)),
       h("div", { class: "mt" }, checklist(r.steps)));
@@ -740,7 +744,7 @@ function openEvaluate(id, version) {
   const results = h("div", {});
   const m = modal([act("evaluate"), `: ${id}`], h("div", {}, status, live, results), [{ label: "닫기", run: (close) => close() }], { wide: true });
   let finished = false;
-  post(`/projects/${enc(id)}/evaluations`, { version }).then((run) => {
+  post(`/agents/${enc(id)}/evaluations`, { version }).then((run) => {
     const timer = watchProgress(run.validation_run_id, live, { onDone: async () => {
       const r = await get(`/evaluations/${enc(run.validation_run_id)}`).catch(() => null);
       if (!r) return;
@@ -845,7 +849,7 @@ function followDeploy(id, version, reason, kind) {
   let watching = null;
   const item = (cls, name, detail) => h("li", {}, h("span", { class: `mark ${cls}` }, cls === "ok" ? icon("check", 12) : cls === "bad" ? icon("x", 12) : ""),
     h("div", {}, h("div", { class: "name" }, name), detail ? h("div", { class: "detail" }, detail) : null));
-  post(`/projects/${enc(id)}/deploy-requests`, { version, reason }).then((gate) => {
+  post(`/agents/${enc(id)}/deploy-requests`, { version, reason }).then((gate) => {
     gateId = gate.gate_id;
     const timer = every(3000, async () => {
       const g = await get(`/release-gates/${enc(gateId)}`);
@@ -1163,7 +1167,7 @@ function registerPage(root, params) {
   async function selfCheck() {
     checkBtn.disabled = true;
     try {
-      const r = await api("POST", `/projects/${enc(picked.name)}/validations`, { form: pickedForm() });
+      const r = await api("POST", `/agents/${enc(picked.name)}/validations`, { form: pickedForm() });
       result.replaceChildren(h("div", { class: "card pad mt" }, h("div", { class: "row" }, h("h2", { style: "margin:0" }, `셀프 체크: ${picked.name}`), badge("validation", r.status)),
         h("div", { class: "mt" }, checklist(r.steps))));
     } catch (e) { fail(e); }
@@ -1177,7 +1181,7 @@ function registerPage(root, params) {
     submit.disabled = true;
     submit.replaceChildren(h("span", { class: "spinner" }), " 등록 중…");
     try {
-      const row = await api("POST", `/projects/${enc(picked.name)}/registrations`, { form });
+      const row = await api("POST", `/agents/${enc(picked.name)}/registrations`, { form });
       result.replaceChildren(h("div", { class: "card pad mt" },
         h("div", { class: "row" }, h("h2", { style: "margin:0" }, `등록: ${picked.name} ${row.version}`), badge("version", row.status)),
         h("dl", { class: "kv mt" },
@@ -1427,6 +1431,7 @@ function spacePicker() {
 
 function newPage(root, params) {
   let kind = params.get("type") || "skill";
+  let scope = params.get("project") ? "team" : (params.get("scope") || "personal");
   let genieMode = "new";
   const input = (placeholder, width) => h("input", { type: "text", placeholder, style: width ? `width:${width}` : "" });
   const choose = (options, value) => h("select", {}, options.map(([v, label]) => h("option", { value: v, selected: v === value }, label)));
@@ -1441,7 +1446,22 @@ function newPage(root, params) {
     target: h("select", {}, h("option", { value: "" }, `기본 (${spaces().fallback || "정책의 기본"})`),
       spaces().targets.map((w) => h("option", { value: w.name }, `${w.name} · ${w.host}`))),
     location: input("비우면 /Workspace/Users/<나>/aops/<이름>"),
+    project: h("select", {}, h("option", { value: "" }, "프로젝트 불러오는 중…")),
+    collaborators: input("선택: 함께 등록·배포 요청할 참여자 이메일, 쉼표로"),
   };
+  const scopeBox = h("div", {});
+  get("/projects").then((rows) => {
+    const open = rows.filter((r) => r.status !== "archived");
+    fill(f.project, open.length ? open.map((r) => h("option", { value: r.project_id, selected: r.project_id === params.get("project") },
+      `${r.project_id}${r.display_name && r.display_name !== r.project_id ? ` · ${r.display_name}` : ""}`))
+      : h("option", { value: "" }, "프로젝트가 없습니다 (프로젝트 화면에서 만드세요)"));
+  }).catch(() => fill(f.project, h("option", { value: "" }, "프로젝트 목록을 불러오지 못했습니다")));
+  const drawScope = () => fill(scopeBox, scope === "team" ? [
+    h("div", { class: "grid two" },
+      h("label", { class: "field" }, h("span", {}, "프로젝트"), f.project, h("small", {}, h("a", { href: "#/projects" }, "새 프로젝트 만들기 →"))),
+      h("label", { class: "field" }, h("span", {}, "협업자"), f.collaborators, h("small", {}, "프로젝트 참여자 중에서. 나는 늘 협업자"))),
+    h("div", { class: "note" }, "조직용: 프로젝트 폴더에 생기고 참여자가 함께 고칩니다. 등록·평가·배포 요청은 협업자가 합니다.")]
+    : h("div", { class: "note" }, "개인용: 내 폴더에 생기고 혼자 개발·시험합니다. 평가는 지금 폴더로 미리 볼 수 있고, 등록·배포는 하지 않습니다."));
   const approvers = approverPicker(!!(state.policy && state.policy.approvers_required));
   let pick = null;  // the no-code pickers, made the first time no-code is chosen (they call the lists)
   const pickers = () => pick || (pick = { tables: tablePicker(), space: spacePicker(),
@@ -1482,9 +1502,9 @@ function newPage(root, params) {
     fill(kindBox, kind === "no_code" ? genieBox : [
       kind === "skill" ? h("label", { class: "field" }, h("span", {}, "기본 하네스 (PC에서 aops run)"), f.harness) : null,
       kind === "code" ? h("label", { class: "field" }, h("span", {}, "프레임워크 (Agent Bricks)"), f.framework) : null,
-      h("label", { class: "field" }, h("span", {}, "워크스페이스 위치"), f.location, h("small", {}, "이미 있는 폴더에는 만들지 않습니다")),
+      scope === "personal" ? h("label", { class: "field" }, h("span", {}, "워크스페이스 위치"), f.location, h("small", {}, "이미 있는 폴더에는 만들지 않습니다")) : null,
       targetField()]);
-    submit.textContent = kind === "no_code" ? "만들기" : "내 워크스페이스에 만들기";
+    submit.textContent = kind === "no_code" ? "만들기" : scope === "team" ? "프로젝트에 만들기" : "내 폴더에 만들기";
     zipBtn.style.display = kind === "no_code" ? "none" : "";
     f.description.placeholder = kind === "no_code" ? "필수: 이 Genie가 답하는 질문 (운영 Genie 설명이 됩니다)" : "이 에이전트가 하는 일을 한 줄로";
     const flow = {
@@ -1492,7 +1512,7 @@ function newPage(root, params) {
         ["평가", "형식 → 내용 검토 → 평가셋"], ["승인", "승인자가 리포트를 보고"], ["운영", "UC Skill"]],
       code: [["개발", "워크스페이스 폴더(Genie Code) 또는 PC"], ["셀프 체크", "Agent Bricks 형식 체크리스트"], ["등록", "폴더를 버전으로"],
         ["평가", "형식 → 내용 검토"], ["승인", "승인자가 리포트를 보고"], ["운영", "운영 앱 agent-bricks-<이름>"]],
-      no_code: [["개발", "개발용 Genie"], ["셀프 체크", "Genie 정의 규칙"], ["등록", "없음 (배포 때 버전)"],
+      no_code: [["개발", "개발용 Genie"], ["셀프 체크", "Genie 정의 규칙"], ["등록", "개발용 정의를 버전으로"],
         ["평가", "형식 → 내용 검토 → 벤치마크"], ["승인", "승인자가 리포트를 보고"], ["운영", "운영용 Genie"]],
     }[kind];
     fill(help, h("h2", {}, "만든 뒤 흐름"), h("ol", { class: "flow" }, flow.map(([t, d], n) => h("li", {}, h("span", { class: "dot" }, icon(FLOW_ICON[n], 13)),
@@ -1503,7 +1523,9 @@ function newPage(root, params) {
   const body = () => ({ name: f.name.value.trim(), type: kind, harness: f.harness.value, framework: f.framework.value, display_name: f.display.value.trim() || null,
     description: f.description.value.trim() || null, owner_group: f.group.value.trim() || null, service_criticality: f.crit.value,
     data_sensitivity: f.sens.value, security_level: f.sec.value, approvers: approvers.values(),
-    target_workspace: kind !== "skill" && f.target.value ? f.target.value : null });
+    target_workspace: kind !== "skill" && f.target.value ? f.target.value : null, scope,
+    project: scope === "team" ? f.project.value || null : null,
+    collaborators: scope === "team" ? f.collaborators.value.split(",").map((x) => x.trim()).filter(Boolean) : [] });
   const approversReady = (b) => {
     const others = b.approvers.filter((a) => !state.me || a.toLowerCase() !== state.me.user.toLowerCase());
     if (state.policy && state.policy.approvers_required && !b.approvers.length) { toast("승인자를 한 명 이상 고르세요 (정책)", "bad"); return false; }
@@ -1515,7 +1537,7 @@ function newPage(root, params) {
     const b = body();
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(b.name)) return toast("이름은 영문 소문자·숫자·하이픈 63자 이하", "bad");
     try {
-      const resp = await fetch(`${API}/projects/template`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
+      const resp = await fetch(`${API}/agents/template`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
       if (!resp.ok) throw new ApiError(resp.status, await resp.json().catch(() => ({})));
       const url = URL.createObjectURL(await resp.blob());
       const a = h("a", { href: url, download: `${b.name}.zip` }); document.body.append(a); a.click(); a.remove();
@@ -1527,18 +1549,19 @@ function newPage(root, params) {
     submit.disabled = true;
     submit.replaceChildren(h("span", { class: "spinner" }), " 만드는 중…");
     try {
-      const row = await post("/projects", { ...b, location: f.location.value.trim() || null });
+      const row = await post("/agents", { ...b, location: scope === "personal" ? f.location.value.trim() || null : null });
       result.replaceChildren(workspaceCard(row));
       toast(`만들었습니다: ${row.agent_id}`, "ok", "편집기에서 열어 Genie Code로 고친 뒤 이 폴더에서 등록");
     } catch (e) { fail(e); }
     submit.disabled = false;
-    submit.textContent = "내 워크스페이스에 만들기";
+    submit.textContent = scope === "team" ? "프로젝트에 만들기" : "내 폴더에 만들기";
   }
 
   async function make() {
     const b = body();
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(b.name)) return toast("이름은 영문 소문자·숫자·하이픈 63자 이하", "bad");
     if (!approversReady(b)) return;
+    if (scope === "team" && !b.project) return toast("조직용은 프로젝트를 고르세요", "bad");
     if (kind !== "no_code") return makeInWorkspace(b);
     if (!b.description) return toast("설명을 적으세요 (운영 Genie의 설명이 됩니다)", "bad");
     const p = pickers();
@@ -1551,7 +1574,7 @@ function newPage(root, params) {
     submit.disabled = true;
     submit.replaceChildren(h("span", { class: "spinner" }), " 만드는 중…");
     try {
-      const row = await post("/projects", { ...b, genie_mode: genieMode, ...(genieMode === "new" ? data : {}), genie_space_id: genieMode === "new" ? null : space,
+      const row = await post("/agents", { ...b, genie_mode: genieMode, ...(genieMode === "new" ? data : {}), genie_space_id: genieMode === "new" ? null : space,
         warehouse_id: genieMode === "move" ? null : p.warehouse.value() || null, consumer_group: f.consumer.value.trim() || null });
       result.replaceChildren(h("div", { class: "card pad mt" },
         h("div", { class: "row" }, h("h2", { style: "margin:0" }, `만들었습니다: ${row.agent_id}`), h("span", { class: "tag" }, "노코드")),
@@ -1569,12 +1592,14 @@ function newPage(root, params) {
   }
 
   drawKind();
-  const SEC_TOUR = { 1: "new-kind", 2: "new-basic", 3: "new-class", 4: "new-approvers", 5: "new-where" };
+  drawScope();
+  const SEC_TOUR = { 0: "new-scope", 1: "new-kind", 2: "new-basic", 3: "new-class", 4: "new-approvers", 5: "new-where" };
   const sec = (n, title, ...kids) => h("section", { class: "form-sec", "data-tour": SEC_TOUR[n] }, h("div", { class: "sec-t" }, h("span", { class: "sec-n" }, n), title), kids);
   root.replaceChildren(
     pageHead("새 에이전트", "종류를 고르고 SPEC 항목을 적으면 에이전트의 SPEC.md가 됩니다", [], "aops init", "plus"),
     h("div", { class: "grid new-grid" },
       h("div", { class: "card pad" },
+        sec(0, "개인용 · 조직용", segment([["personal", "개인용"], ["team", "조직용"]], scope, (v) => { scope = v; drawScope(); drawKind(); }), scopeBox),
         sec(1, "종류", segment(KINDS.map(([v, label]) => [v, [icon(KIND_ICON[v], 15), label]]), kind, (v) => { kind = v; drawKind(); }, "kind"), kindHint),
         sec(2, "기본 정보",
           h("div", { class: "grid two" },
@@ -1592,6 +1617,84 @@ function newPage(root, params) {
         h("div", { class: "form-foot row" }, h("span", { class: "muted" }, `담당자(owner)는 나입니다${state.me ? ` (${state.me.user})` : ""}.`), h("span", { class: "right row" }, zipBtn, submit))),
       h("div", { class: "card pad help", "data-tour": "new-flow" }, help)),
     result);
+}
+
+// ── 프로젝트 ────────────────────────────────────────────────────────────────
+
+async function projectsPage(root) {
+  const rows = await get("/projects");
+  const id = h("input", { type: "text", placeholder: "proj-<조직>-<팀>-<식별자>" });
+  const name = h("input", { type: "text", placeholder: "선택: 표시 이름 (한글 가능)" });
+  const people = h("input", { type: "text", placeholder: "선택: 참여자 이메일이나 group:<그룹>, 쉼표로" });
+  const make = h("button", { class: "btn primary", onclick: async () => {
+    const pid = id.value.trim();
+    if (!/^[a-z][a-z0-9_-]{1,61}[a-z0-9]$/.test(pid)) return toast("영문 소문자로 시작하고 영문 소문자·숫자로 끝나는 3~63자 (영문 소문자·숫자·-·_)", "bad");
+    try {
+      const row = await post("/projects", { project_id: pid, display_name: name.value.trim() || null,
+        participants: people.value.split(",").map((x) => x.trim()).filter(Boolean) });
+      toast(`만들었습니다: ${row.project_id}`, "ok");
+      location.hash = `#/projects/${enc(row.project_id)}`;
+    } catch (e) {
+      if (e.data && e.data.suggestion) id.value = e.data.suggestion;
+      fail(e);
+    }
+  } }, "만들기");
+  root.replaceChildren(
+    pageHead("프로젝트", "조직용 에이전트를 묶는 폴더와 스키마. 루트 아래에 폴더를 직접 만들어도 프로젝트가 됩니다", [], "aops project list", "folder"),
+    h("div", { class: "card pad" },
+      h("h2", {}, "새 프로젝트"),
+      h("div", { class: "grid three" },
+        h("label", { class: "field" }, h("span", {}, "프로젝트 ID"), id, h("small", {}, "바뀌지 않습니다. 스키마 이름은 -를 _로")),
+        h("label", { class: "field" }, h("span", {}, "표시 이름"), name),
+        h("label", { class: "field" }, h("span", {}, "참여자"), people, h("small", {}, "편집 권한을 받습니다. 나는 관리 권한"))),
+      h("div", { class: "row" }, h("span", { class: "right" }, make))),
+    h("div", { class: "card mt" }, rows.length ? h("table", { class: "table" },
+      h("thead", {}, h("tr", {}, ["프로젝트", "폴더", "스키마", "정책", "상태"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, rows.map((r) => h("tr", {},
+        h("td", {}, h("a", { href: `#/projects/${enc(r.project_id)}` }, h("b", {}, r.project_id)),
+          r.display_name && r.display_name !== r.project_id ? h("div", { class: "muted" }, r.display_name) : null,
+          r.warning ? h("div", { class: "muted" }, `! ${r.warning}`) : null),
+        h("td", { class: "mono" }, r.folder_path),
+        h("td", { class: "mono" }, r.schema_full_name || (r.known ? "–" : "처음 쓸 때 만듦")),
+        h("td", {}, r.policy || h("span", { class: "muted" }, "조직 기본")),
+        h("td", {}, r.status === "archived" ? h("span", { class: "badge" }, "보관") : h("span", { class: "badge ok" }, "사용 중"))))))
+      : h("div", { class: "empty pad" }, "프로젝트가 없습니다. 위에서 만들거나 Projects 루트 아래에 폴더를 만드세요.")));
+}
+
+async function projectPage(root, pid) {
+  const [row, people] = await Promise.all([get(`/projects/${enc(pid)}`), get(`/projects/${enc(pid)}/participants`).catch(() => [])]);
+  const add = h("input", { type: "text", placeholder: "더할 사람 이메일이나 group:<그룹>, 쉼표로" });
+  const change = async (body) => {
+    try { await post(`/projects/${enc(pid)}/participants`, body); toast("참여자를 바꿨습니다", "ok"); render(); } catch (e) { fail(e); }
+  };
+  const archived = row.status === "archived";
+  const toggle = h("button", { class: "btn", onclick: async () => {
+    try { await post(`/projects/${enc(pid)}/${archived ? "unarchive" : "archive"}`, {}); toast(archived ? "보관을 풀었습니다" : "보관했습니다", "ok"); render(); }
+    catch (e) { fail(e); }
+  } }, archived ? "보관 풀기" : "보관");
+  const isAdmin = state.me && (state.me.roles || []).includes("admin");
+  const policy = h("input", { type: "text", value: row.policy || "", placeholder: "정책 이름 (비우면 조직 기본)" });
+  root.replaceChildren(
+    pageHead(row.display_name || row.project_id, row.folder_path, [toggle, h("a", { class: "btn primary", href: `#/new?project=${enc(pid)}` }, icon("plus", 15), "이 프로젝트에 에이전트")],
+      "aops project show", "folder"),
+    archived ? h("div", { class: "note warn" }, "보관한 프로젝트입니다. 새 에이전트와 새 배포 요청을 막습니다. 운영 중인 에이전트는 계속 돌고, 보관과 되돌리기는 됩니다.") : null,
+    h("div", { class: "grid two mt" },
+      h("div", { class: "card pad" }, h("h2", {}, "참여자"),
+        people.length ? h("table", { class: "table" }, h("tbody", {}, people.map((p) => h("tr", {},
+          h("td", { class: "mono" }, p.principal, p.members && p.members.length ? h("div", { class: "muted" }, p.members.join(", ")) : null),
+          h("td", {}, p.level === "CAN_MANAGE" ? "관리" : "편집"),
+          h("td", {}, p.level === "CAN_EDIT" ? h("button", { class: "btn small ghost", onclick: () => change({ remove: [p.principal] }) }, "빼기") : null)))))
+          : h("div", { class: "muted" }, "편집 권한자가 없습니다"),
+        h("div", { class: "row mt" }, add, h("button", { class: "btn", onclick: () => change({ add: add.value.split(",").map((x) => x.trim()).filter(Boolean) }) }, "더하기"))),
+      h("div", { class: "card pad" }, h("h2", {}, "프로젝트"),
+        h("dl", { class: "kv" },
+          h("dt", {}, "ID"), h("dd", { class: "mono" }, row.project_id),
+          h("dt", {}, "스키마"), h("dd", { class: "mono" }, row.schema_full_name || "처음 쓸 때 만듦"),
+          h("dt", {}, "워크스페이스"), h("dd", {}, row.workspace || "서버의 워크스페이스"),
+          h("dt", {}, "만든 길"), h("dd", {}, row.origin === "aops" ? "aops 화면" : "폴더를 직접 만듦"),
+          h("dt", {}, "정책"), h("dd", {}, isAdmin ? h("span", { class: "row" }, policy, h("button", { class: "btn small", onclick: async () => {
+            try { await api("PUT", `/projects/${enc(pid)}/policy`, { json: { policy: policy.value.trim() || null } }); toast("정책을 지정했습니다", "ok"); render(); } catch (e) { fail(e); }
+          } }, "지정")) : (row.policy || "조직 기본"))))));
 }
 
 function workspaceCard(row) {
@@ -1784,7 +1887,7 @@ const SCREEN = {
 
 // the routes this console uses where a command also has design-only routes
 const SCREEN_ROUTES = {
-  "aops init": ["POST /api/v1/projects/template"],
+  "aops init": ["POST /api/v1/agents/template"],
   "aops admin setup": ["GET /api/v1/admin/policies", "POST /api/v1/admin/policies"],
 };
 

@@ -137,8 +137,9 @@ class ExternalDecision(BaseModel):
     decided_at: datetime
 
 
+@router.post("/projects/{agent_id}/validations", include_in_schema=False)  # the path before projects existed
 @router.post(
-    "/projects/{project_id}/validations", summary="셀프 체크 (형식, 기록하지 않음)",
+    "/agents/{agent_id}/validations", summary="셀프 체크 (형식, 기록하지 않음)",
     **command("aops validate", ALL, note=(
         "강제가 없는 점검. Gate의 형식 검사(SPEC.md·스킬·Agent Bricks 프로젝트·노코드 정의 규칙·비밀값)를 지금 바로 돌린다. "
         "기록하지 않고 배포 요청의 조건도 아니다. 대상: 올린 zip(`archive`)이나 폴더 파일(`files`), 워크스페이스 폴더(`workspace_path`, 요청자 토큰으로 읽음), "
@@ -146,7 +147,7 @@ class ExternalDecision(BaseModel):
     )),
 )
 def self_check(
-    project_id: str, request: Request,
+    agent_id: str, request: Request,
     archive: UploadFile | None = File(None, description="버전 zip"),
     files: list[UploadFile] | None = File(None, description="폴더의 파일들 (filename = 폴더 안 상대 경로)"),
     workspace_path: str | None = Form(None, description="워크스페이스 폴더 (/Workspace/...)"),
@@ -160,20 +161,21 @@ def self_check(
         data = folder_zip([(f.filename or "", f.file.read(MAX_UPLOAD + 1)) for f in files])
     if data is not None and len(data) > MAX_UPLOAD:
         raise ServiceError(413, "too_large", f"{MAX_UPLOAD // 2**20}MB까지입니다", "aops validate")
-    return SelfCheck(**svc.self_check(caller_of(request, svc), project_id, data, workspace_path, version))
+    return SelfCheck(**svc.self_check(caller_of(request, svc), agent_id, data, workspace_path, version))
 
 
+@router.post("/projects/{agent_id}/evaluations", include_in_schema=False, status_code=202)  # the path before projects existed
 @router.post(
-    "/projects/{project_id}/evaluations", status_code=202, summary="평가 시작 (Gate)",
+    "/agents/{agent_id}/evaluations", status_code=202, summary="평가 시작 (Gate)",
     **command("aops evaluate", DBX, note=(
         "배포 전에 강제되는 평가. evaluate Job(서비스 주체)이 형식 검사를 다시 하고 품질을 평가한다: 스킬은 평가셋(evals/questions.yaml)을 모델로 답하고 "
         "판정 모델로 채점, 노코드는 Genie 벤치마크 정확도와 운영 버전 대비 회귀, 코드는 다음 단계. 결과는 validation_runs·eval_results에 남고, "
         "배포 요청은 같은 내용·같은 정책으로 통과한 평가를 다시 쓴다(없으면 배포 요청이 돌린다)."
     )),
 )
-def create_evaluation(project_id: str, body: EvaluationCreate, request: Request) -> EvaluationRun:
+def create_evaluation(agent_id: str, body: EvaluationCreate, request: Request) -> EvaluationRun:
     svc = service_for("aops evaluate")
-    return EvaluationRun(**svc.start_evaluation(caller_of(request, svc), project_id, body.version))
+    return EvaluationRun(**svc.start_evaluation(caller_of(request, svc), agent_id, body.version))
 
 
 class GenieCheckRequest(BaseModel):
@@ -257,12 +259,13 @@ async def stream_evaluation(validation_run_id: str) -> AsyncIterable[ProgressEve
     yield  # pragma: no cover
 
 
+@router.post("/projects/{agent_id}/registrations", include_in_schema=False, status_code=201)  # the path before projects existed
 @router.post(
-    "/projects/{project_id}/registrations", status_code=201, summary="버전 저장 (최초 1.0.0)",
+    "/agents/{agent_id}/registrations", status_code=201, summary="버전 저장 (최초 1.0.0)",
     **command("aops register", DBX, note="검증을 요구하지 않는다(강제는 deploy 요청의 Gate). 에이전트 볼륨에 버전 zip을 한 번만 쓴다. 스킬의 UC Skill은 첫 deploy 때 배포 Job이 만든다(소유 aops 서비스 주체, 읽는 사람 없음). 코드는 UC 모델 버전도 만든다. 노코드는 deploy가 성공할 때 자동 등록한다."),
 )
 def register(
-    project_id: str, request: Request,
+    agent_id: str, request: Request,
     archive: UploadFile | None = File(None, description="버전 zip (aops.toml, SPEC.md, agent/…)"),
     files: list[UploadFile] | None = File(None, description="zip 대신 폴더의 파일들 (filename = 폴더 안 상대 경로). 서버가 `aops register`와 같은 규칙으로 묶는다"),
     workspace_path: str | None = Form(None, description="zip·파일 대신 워크스페이스 폴더 (/Workspace/...). 서버가 요청자의 토큰으로 읽어 같은 규칙으로 묶는다 (앱의 workspace.workspace 사용자 권한 범위)"),
@@ -273,10 +276,10 @@ def register(
     svc = service_for("aops register")
     if workspace_path and archive is None and not files:
         caller = caller_of(request, svc)
-        found, skipped = svc.read_workspace_folder(caller, workspace_path, project_id)
+        found, skipped = svc.read_workspace_folder(caller, workspace_path, agent_id)
         data = package.build_entries([(rel, content, 0o644) for rel, content in found]).data
         source = {**svc.workspace_links(caller, workspace_path, dict(found)), "skipped": skipped}
-        row = svc.register(caller, project_id, data, version, bump, source=source, note=note)
+        row = svc.register(caller, agent_id, data, version, bump, source=source, note=note)
         skills = [AgentVersionSkill(**s) for s in row.pop("skills", [])]
         return AgentVersionDetail(**{**row, "created_at": row["registered_at"], "spec": loads(row.get("spec")) or {}}, skills=skills)
     if archive is not None:
@@ -287,20 +290,21 @@ def register(
         raise ServiceError(400, "no_files", "버전 zip(archive), 폴더의 파일(files), 워크스페이스 폴더(workspace_path) 중 하나를 보내세요", "aops register")
     if len(data) > MAX_UPLOAD:
         raise ServiceError(413, "too_large", f"버전은 {MAX_UPLOAD // 2**20}MB까지입니다 (데이터는 UC 테이블·볼륨에 두세요)", "aops register")
-    row = svc.register(caller_of(request, svc), project_id, data, version, bump, note=note)
+    row = svc.register(caller_of(request, svc), agent_id, data, version, bump, note=note)
     skills = [AgentVersionSkill(**s) for s in row.pop("skills", [])]
     return AgentVersionDetail(**{**row, "created_at": row["registered_at"], "spec": loads(row.get("spec")) or {}}, skills=skills)
 
 
+@router.post("/projects/{agent_id}/deploy-requests", include_in_schema=False, status_code=201)  # the path before projects existed
 @router.post(
-    "/projects/{project_id}/deploy-requests", status_code=201, summary="운영 반영 요청 (Gate → 승인 → 배포 Job)",
+    "/agents/{agent_id}/deploy-requests", status_code=201, summary="운영 반영 요청 (Gate → 승인 → 배포 Job)",
     **command("aops deploy", DBX, note="Gate(검증·평가 결과)를 확인하고 승인을 받으면 배포 Job이 운영 버전을 내보낸다: 노코드 운영용 Genie Agent 복제, 코드 운영 앱 배포, 스킬 레지스트리 상태 운영과 UC Skill 내용. 노코드는 `version` 없이 요청하고 Gate가 개발용 정의를 스냅샷으로 뜬다. 같은 에이전트에 진행 중인 요청이 있으면 409. 되돌리기는 이전 버전을 deploy한다. `dev=true`면 승인 없이 개인 시험 배포를 시작하고 배포를 돌려준다."),
 )
-def deploy(project_id: str, body: DeployRequest, request: Request) -> ReleaseGate | Deployment:
+def deploy(agent_id: str, body: DeployRequest, request: Request) -> ReleaseGate | Deployment:
     svc = service_for("aops deploy")
     if body.dev:
         raise todo("aops deploy --dev")
-    return _gate(svc.request_deploy(caller_of(request, svc), project_id, body.version, body.reason))
+    return _gate(svc.request_deploy(caller_of(request, svc), agent_id, body.version, body.reason))
 
 
 @router.post(

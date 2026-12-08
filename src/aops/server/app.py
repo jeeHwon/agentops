@@ -10,7 +10,7 @@ from starlette.exceptions import HTTPException
 
 from .. import __version__
 from . import auth
-from .api import admin, batches, browse, evaluations, lifecycle, meta, monitor, ops, projects, registry, sessions
+from .api import admin, agents, batches, browse, evaluations, lifecycle, meta, monitor, ops, projects, registry, sessions
 from ..dbx.service import ServiceError
 from .common import NotImplementedYet, Problem, bearer
 
@@ -30,7 +30,8 @@ aops의 dbx 기능을 HTTP로 엽니다. console 화면, 조직의 외부 포털
 """
 
 TAGS = [
-    {"name": "프로젝트", "description": "`aops init` · `add`·`remove` · `configure`, 설정 스위치"},
+    {"name": "프로젝트", "description": "`aops project`: 조직용 에이전트를 묶는 프로젝트, 참여자, 보관, 정책 지정"},
+    {"name": "에이전트", "description": "`aops init` · `add`·`remove` · `configure`, 설정 스위치"},
     {"name": "세션·실행", "description": '`aops run "<질문>"` · `aops session`: 하네스를 바꿔도 이어지는 세션'},
     {"name": "비교 실행", "description": "`aops run <질문 파일>`: 질문 × 구성 × 반복"},
     {"name": "평가·메모리", "description": "`aops evaluate` · `aops memory`"},
@@ -65,7 +66,7 @@ def create_app(*, edition: str = "dbx", cors_origins: list[str] | None = None) -
         app.include_router(auth.router)
         app.middleware("http")(auth.middleware)
     secured = [Depends(bearer)]
-    for module in (projects, browse, sessions, batches, evaluations, lifecycle, registry, monitor, ops, admin):
+    for module in (projects, agents, browse, sessions, batches, evaluations, lifecycle, registry, monitor, ops, admin):
         app.include_router(module.router, prefix=PREFIX, dependencies=secured)
     app.include_router(meta.router, prefix=PREFIX)
 

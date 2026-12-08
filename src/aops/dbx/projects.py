@@ -313,3 +313,13 @@ class ProjectsMixin:
         if self.workspaces().configured and project.get("workspace") and project["workspace"] != ws.name:
             raise ServiceError(409, "other_workspace", f"이 프로젝트는 {project['workspace']} 워크스페이스에 있습니다", command)
         return project
+
+    def team_collaborators(self, caller: Caller, project_id: str, collaborators: list[str] | None, command: str) -> list[str]:
+        """The maker first, then the other collaborators, who must be participants of the project."""
+        others = [c for c in dict.fromkeys(collaborators or []) if c and c != caller.email]
+        if others:
+            editors = self.editors(project_id)
+            outside = [c for c in others if c not in editors]
+            if outside:
+                raise ServiceError(400, "not_participant", f"협업자는 프로젝트 참여자 중에서 고릅니다: {', '.join(outside)}", command)
+        return [caller.email] + others

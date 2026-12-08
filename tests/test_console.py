@@ -36,7 +36,7 @@ def test_folder_upload_makes_the_same_zip_as_the_cli(tmp_path):
 
 def test_template_is_the_init_folder_with_this_server(tmp_path):
     client = TestClient(create_app(edition="dbx"))
-    resp = client.post("/api/v1/projects/template", json={"name": "price-helper", "type": "skill"},
+    resp = client.post("/api/v1/agents/template", json={"name": "price-helper", "type": "skill"},
                        headers={"x-forwarded-host": "aops-server-1.aws.databricksapps.com"})
     assert resp.status_code == 200 and resp.headers["content-type"] == "application/zip"
     with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
@@ -44,9 +44,9 @@ def test_template_is_the_init_folder_with_this_server(tmp_path):
         toml = zf.read("price-helper/aops.toml").decode()
     assert "price-helper/SPEC.md" in names and "price-helper/agent/skills/my-skill/SKILL.md" in names
     assert 'server = "https://aops-server-1.aws.databricksapps.com"' in toml
-    assert client.post("/api/v1/projects/template", json={"name": "Bad Name"}).status_code == 400
-    assert client.post("/api/v1/projects/template", json={"name": "x", "type": "no_code"}).status_code == 400  # POST /projects
-    resp = client.post("/api/v1/projects/template", json={"name": "price-helper", "type": "skill", "description": "할인 합계를 계산한다",
+    assert client.post("/api/v1/agents/template", json={"name": "Bad Name"}).status_code == 400
+    assert client.post("/api/v1/agents/template", json={"name": "x", "type": "no_code"}).status_code == 400  # POST /projects
+    resp = client.post("/api/v1/agents/template", json={"name": "price-helper", "type": "skill", "description": "할인 합계를 계산한다",
                                                           "service_criticality": "low", "owner_group": "pricing"})
     with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
         spec = zf.read("price-helper/SPEC.md").decode()
@@ -157,7 +157,7 @@ def test_registration_route_takes_a_zip_or_folder_files(tmp_path, monkeypatch):
     monkeypatch.setattr(routes, "service_for", lambda command: SimpleNamespace(register=register))
     monkeypatch.setattr(routes, "caller_of", lambda request, svc: Caller("dev@x.com"))
     client = TestClient(create_app(edition="dbx"))
-    url = "/api/v1/projects/agent-x/registrations"
+    url = "/api/v1/agents/agent-x/registrations"
     assert client.post(url, files={"archive": ("agent-x.zip", archive, "application/zip")}).status_code == 201
     folder = [("files", (f"agent-x/{p.relative_to(project.root).as_posix()}", p.read_bytes())) for p in sorted(project.root.rglob("*")) if p.is_file()]
     answer = client.post(url, files=folder, data={"note": "사내 주소 제거"})

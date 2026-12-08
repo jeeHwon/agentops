@@ -182,6 +182,40 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
     def _is_owner(self, caller: Caller, agent: dict[str, Any]) -> bool:
         return caller.email == agent["owner"] or bool(agent.get("owner_group") and agent["owner_group"] in caller.groups)
 
+    def _is_collaborator(self, caller: Caller, agent: dict[str, Any]) -> bool:
+        """Register, self-check, evaluate, dev deploy, deploy and archive requests: the owner (and team) and the
+        collaborators of the agent. File editing is every participant's; granting stays with the owner."""
+        people = loads(agent.get("collaborators")) or []
+        return self._is_owner(caller, agent) or caller.email in people
+
+    def _no_personal(self, agent: dict[str, Any] | None, spec: dict[str, Any], command: str) -> None:
+        """Personal agents are evaluated on a snapshot of their folder; they are never registered nor deployed."""
+        if (agent or {}).get("scope") == "personal" or (not agent and spec.get("scope") == "personal"):
+            raise ServiceError(409, "personal_agent", "개인용 에이전트는 등록·배포하지 않습니다. 평가는 지금 폴더로 할 수 있고, "
+                               "조직에서 쓰려면 조직용 에이전트를 새로 만들어 내용을 옮기세요", command)
+
+    def _project_open_for(self, caller: Caller, agent: dict[str, Any], version: str | None) -> None:
+        """An archived project takes no new deploy requests. Going back to a version that was in production (a
+        rollback) still works, so a running agent can be brought back to a known state."""
+        if not agent.get("project_id"):
+            return
+        project = self.project(agent["project_id"]) or {}
+        if project.get("status") != "archived":
+            return
+        if version and self.sql.one(f"SELECT 1 AS hit FROM {self.sql.table('deployments')} WHERE agent_id = :a AND version = :v "
+                                    "AND environment = 'production' AND status = 'succeeded' LIMIT 1", {"a": agent["agent_id"], "v": version}):
+            return
+        raise ServiceError(409, "project_archived", f"보관한 프로젝트({agent['project_id']})에는 새 배포 요청을 할 수 없습니다. "
+                           "운영에 나간 적 있는 버전으로 되돌리기는 됩니다", "aops deploy")
+
+    def version_home(self, agent: dict[str, Any] | None, spec: dict[str, Any], caller: Caller) -> str:
+        """Where a version (and later its UC skills) lives: the project schema for a team agent, else the registry."""
+        scope = (agent or {}).get("scope") or spec.get("scope")
+        project = (agent or {}).get("project_id") or (spec.get("project") if scope == "team" else None)
+        if scope == "team" and project:
+            return self.ensure_project(caller, project)["schema_full_name"]
+        return self.config.registry
+
     # ── registry reads ──────────────────────────────────────────────────────
 
     def policy(self) -> tuple[int, dict[str, Any]]:
@@ -439,8 +473,9 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         sha = package.files_sha256(list(files.items()))
 
         agent = self.agent(agent_id)
-        if agent and not self._is_owner(caller, agent):
-            raise ServiceError(403, "not_owner", "담당자·담당 팀만 새 버전을 등록할 수 있습니다", "aops register")
+        self._no_personal(agent, spec, "aops register")
+        if agent and not self._is_collaborator(caller, agent):
+            raise ServiceError(403, "not_collaborator", "그 에이전트의 담당자·협업자만 새 버전을 등록할 수 있습니다", "aops register")
         if agent and agent.get("build_type") and agent["build_type"] != build_type:
             raise ServiceError(409, "build_type_changed", f"{agent_id}는 {agent['build_type']} 에이전트입니다 (SPEC build_type: {build_type}). "
                                "종류를 바꾸려면 새 이름으로 등록하세요", "aops register")
@@ -451,17 +486,18 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         if any(v["version"] == new_version for v in existing):
             raise ServiceError(409, "version_exists", f"{new_version}은 이미 등록된 버전입니다", "aops register")
 
-        # 1. the version zip, written once into the agent's own volume
-        self.sql.run(f"CREATE VOLUME IF NOT EXISTS {self.config.registry}.`{agent_id}` "
+        # 1. the version zip, written once into the agent's own volume (the project schema for a team agent)
+        home = self.version_home(agent, spec, caller)
+        self.sql.run(f"CREATE VOLUME IF NOT EXISTS {home}.`{agent_id}` "
                      f"COMMENT 'aops 에이전트 {agent_id}의 버전 zip. 쓰기는 aops 서비스 주체만'")
-        path = f"/Volumes/{self.config.catalog}/{self.config.schema}/{agent_id}/{new_version}.zip"
+        path = "/Volumes/{}/{}/{}/{}.zip".format(*home.split("."), agent_id, new_version)
         self.w.files.upload(path, io.BytesIO(data), overwrite=False)
 
         # 2. skills: hashes and the UC skill each will be. The deploy Job creates the UC skill on the first
         #    deploy, so names that never reach production (templates, renamed skills) never appear in UC.
         skills = skill_folders(files)
         hashes = {alias: package.files_sha256(list(content.items())) for alias, content in skills.items()}
-        published = {alias: f"{self.config.registry}.{uc_skill_id(agent_id, alias)}" for alias in skills}
+        published = {alias: f"{home}.{uc_skill_id(agent_id, alias)}" for alias in skills}
 
         # 3. the registry, in one transaction: an agent row whose columns follow this SPEC, the version,
         #    its skills and the audit line. If it fails, the zip written above is taken back.
@@ -672,8 +708,8 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         version, or (no-code) the dev Genie as it is. Nothing is recorded; a deploy request does not look at it."""
         agent = self.agent(agent_id)
         if agent and agent.get("build_type") == "no_code":
-            if not self._is_owner(caller, agent):
-                raise ServiceError(403, "not_owner", "담당자·담당 팀만 개발용 Genie를 점검할 수 있습니다", "aops validate")
+            if not self._is_collaborator(caller, agent):
+                raise ServiceError(403, "not_collaborator", "담당자·협업자만 개발용 Genie를 점검할 수 있습니다", "aops validate")
             genie = self.genie_agent(agent_id) or {}
             files = nocode.bundle(agent_id, self._folder_spec(genie, agent), self._dev_definition(genie))
             steps = nocode.check_steps(files, self.policy()[1], self.principal_exists)
@@ -691,8 +727,8 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
             else:
                 if not agent:
                     raise ServiceError(404, "not_found", f"등록된 에이전트가 아닙니다: {agent_id}. 폴더·zip을 보내 점검하세요", "aops validate")
-                if not self._is_owner(caller, agent):
-                    raise ServiceError(403, "not_owner", "등록된 버전은 담당자·담당 팀만 점검할 수 있습니다", "aops validate")
+                if not self._is_collaborator(caller, agent):
+                    raise ServiceError(403, "not_collaborator", "등록된 버전은 담당자·협업자만 점검할 수 있습니다", "aops validate")
                 target = self._version_or_latest(agent_id, version)
                 files = package.read(self.w.files.download(target["artifact_path"]).contents.read())
                 source = f"등록 버전 {target['version']}"
@@ -706,8 +742,8 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
 
     def start_evaluation(self, caller: Caller, agent_id: str, version: str | None = None) -> dict[str, Any]:
         agent = self._agent_or_404(agent_id)
-        if not self._is_owner(caller, agent):
-            raise ServiceError(403, "not_owner", "담당자·담당 팀만 평가를 요청할 수 있습니다", "aops evaluate")
+        if not self._is_collaborator(caller, agent):
+            raise ServiceError(403, "not_collaborator", "담당자·협업자만 평가를 요청할 수 있습니다", "aops evaluate")
         if agent.get("build_type") == "no_code" and not version:  # the dev definition, snapshotted now
             snap = self.no_code_snapshot(agent)
             label = snap["same"]["version"] if snap["same"] else snap["proposed"]
@@ -931,8 +967,10 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
 
     def request_deploy(self, caller: Caller, agent_id: str, version: str | None = None, reason: str | None = None) -> dict[str, Any]:
         agent = self._agent_or_404(agent_id)
-        if not self._is_owner(caller, agent):
-            raise ServiceError(403, "not_owner", "담당자·담당 팀만 배포를 요청할 수 있습니다", "aops deploy")
+        if not self._is_collaborator(caller, agent):
+            raise ServiceError(403, "not_collaborator", "담당자·협업자만 배포를 요청할 수 있습니다", "aops deploy")
+        self._no_personal(agent, {}, "aops deploy")
+        self._project_open_for(caller, agent, version)
         if agent.get("build_type") == "no_code" and not version:
             return self.request_no_code_deploy(caller, agent, reason)  # the dev definition, snapshotted now
         target = self._version_or_latest(agent_id, version)
@@ -1138,8 +1176,8 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
 
     def cancel(self, caller: Caller, gate_id: str) -> dict[str, Any]:
         gate = self.gate(gate_id)
-        if caller.email != gate["requester"] and not self._is_owner(caller, self._agent_or_404(gate["agent_id"])):
-            raise ServiceError(403, "not_owner", "요청자나 담당자·담당 팀만 취소할 수 있습니다", "aops deploy --cancel")
+        if caller.email != gate["requester"] and not self._is_collaborator(caller, self._agent_or_404(gate["agent_id"])):
+            raise ServiceError(403, "not_collaborator", "요청자나 담당자·협업자만 취소할 수 있습니다", "aops deploy --cancel")
         if gate["decision"] not in ("validating", "pending_approval"):
             raise ServiceError(409, "not_open", f"취소할 수 없는 상태입니다 ({gate['decision']}). 운영 반영 뒤에는 이전 버전을 deploy해 되돌립니다",
                                "aops deploy --cancel")

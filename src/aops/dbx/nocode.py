@@ -217,14 +217,36 @@ class NoCodeMixin:
         if not warehouse:  # a warehouse belongs to its workspace: the server's own is not there
             raise ServiceError(400, "no_warehouse", f"{ws.name} 워크스페이스의 SQL warehouse를 고르세요", "aops init")
 
-        folder = self._agent_folder(agent_id, wc)
-        self._share_folder(folder, caller.email, body.get("owner_group"), wc)
+        # Personal: my own folder. Team: the project folder (participants' permissions come down to it). The aops service
+        # principal makes it, so this also works when the development workspace is not the server's.
+        scope = body.get("scope") or "personal"
+        if scope == "team":
+            project = self.team_agent_project(caller, body.get("project"), "aops init")
+            placement = {"scope": "team", "project": project["project_id"],
+                         "collaborators": self.team_collaborators(caller, project["project_id"], body.get("collaborators"), "aops init")}
+            folder = f"{project['folder_path']}/{agent_id}"
+        elif scope == "personal":
+            placement = {"scope": "personal"}
+            folder = f"/Workspace/Users/{caller.email}/aops/{agent_id}"
+        else:
+            raise ServiceError(400, "bad_scope", "개인용(personal)이나 조직용(team)을 고릅니다", "aops init")
+        try:
+            if wc.workspace.get_status(folder):
+                raise ServiceError(409, "folder_exists", f"이미 있는 폴더입니다: {folder}", "aops init")
+        except ServiceError:
+            raise
+        except Exception:
+            pass  # not there yet
+        wc.workspace.mkdirs(folder)
+        if body.get("owner_group"):
+            self._share_folder(folder, caller.email, body.get("owner_group"), wc)
         spec = {"agent_id": agent_id, "name": (body.get("display_name") or "").strip() or agent_id, "build_type": "no_code",
                 "owner": caller.email, "owner_group": (body.get("owner_group") or "").strip(), "service_criticality": crit,
                 "data_sensitivity": sens, "security_level": (body.get("security_level") or "general").strip(),
                 "consumer_group": (body.get("consumer_group") or "").strip(), "description": description,
                 "approvers": ", ".join(a.strip() for a in body.get("approvers") or [] if a and a.strip()),
-                **({"target_workspace": body["target_workspace"].strip()} if (body.get("target_workspace") or "").strip() else {})}
+                **({"target_workspace": body["target_workspace"].strip()} if (body.get("target_workspace") or "").strip() else {}),
+                **placement}
         if spec.get("target_workspace"):
             self.target_of(spec, "no_code")
         notes = ("이 폴더의 Genie(개발용)를 고친 뒤 aops console에서 배포를 요청합니다. 배포 요청 때 이 파일과 개발용 정의를 "

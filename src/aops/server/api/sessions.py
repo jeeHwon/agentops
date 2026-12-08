@@ -20,7 +20,7 @@ router = APIRouter(tags=["세션·실행"])
 
 class SessionSummary(BaseModel):
     session_id: str = Field(examples=["9d321c9c133d484897ce14f979375f2f"])
-    project_id: str = Field(examples=["price-helper"])
+    agent_id: str = Field(examples=["price-helper"])
     next_harness: str = Field(examples=["codex"], description="다음 턴을 돌릴 하네스")
     turns: int = Field(examples=[3])
     created_at: datetime
@@ -108,13 +108,13 @@ class SessionExport(BaseModel):
     events_url: str | None = Field(None, description="원본 이벤트(JSONL) 내려받기 주소")
 
 
-@router.get("/projects/{project_id}/sessions", summary="세션 목록", **command("aops session list", ALL))
-def list_sessions(project_id: str, cursor: str | None = None) -> Page[SessionSummary]:
+@router.get("/agents/{agent_id}/sessions", summary="세션 목록", **command("aops session list", ALL))
+def list_sessions(agent_id: str, cursor: str | None = None) -> Page[SessionSummary]:
     raise todo("aops session list")
 
 
-@router.post("/projects/{project_id}/sessions", status_code=201, summary="새 세션", **command("aops session new", ALL))
-def create_session(project_id: str, body: SessionCreate) -> Session:
+@router.post("/agents/{agent_id}/sessions", status_code=201, summary="새 세션", **command("aops session new", ALL))
+def create_session(agent_id: str, body: SessionCreate) -> Session:
     raise todo("aops session new")
 
 
@@ -172,10 +172,10 @@ def list_handoffs(session_id: str) -> list[Handoff]:
 
 
 @router.post(
-    "/projects/{project_id}/sessions/import", status_code=201, summary="터미널 세션 가져오기",
+    "/agents/{agent_id}/sessions/import", status_code=201, summary="터미널 세션 가져오기",
     **command("aops session import", ALL),
 )
-def import_session(project_id: str, body: SessionImport) -> Session:
+def import_session(agent_id: str, body: SessionImport) -> Session:
     raise todo("aops session import")
 
 
