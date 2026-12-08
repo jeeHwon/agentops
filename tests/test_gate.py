@@ -245,8 +245,10 @@ def test_only_evaluations_with_a_report_are_reused():
 
     svc = gate_service(skill_files())
     asked = []
-    svc.sql.one = lambda statement, params=None: asked.append(statement)
-    svc._passed_evaluation("a", "1.0.0", 1)
+    svc.sql.run = lambda statement, params=None: asked.append(statement) or [
+        {"validation_run_id": "old", "prompts": '{"common": 1, "skill": 1}'}, {"validation_run_id": "now", "prompts": '{"common": 2, "skill": 1, "policy": 9}'}]
+    svc.active_prompts = lambda: {"common": {"version": 2}, "skill": {"version": 1}}
+    assert svc._passed_evaluation("a", "1.0.0", 1)["validation_run_id"] == "now"  # the admin's prompts changed since "old"
     assert WITH_REVIEW in asked[0] and "checks:review IS NOT NULL" in WITH_REVIEW
 
 

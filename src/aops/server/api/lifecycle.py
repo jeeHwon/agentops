@@ -29,6 +29,8 @@ GateDecision = Literal["validating", "pending_approval", "approved", "rejected",
 
 class EvaluationCreate(BaseModel):
     version: str | None = Field(None, examples=["1.2.0"], description="`--version`: 비우면 마지막 등록 버전. 노코드는 비우면 지금 개발용 정의를 스냅샷으로 뜬다")
+    workspace_path: str | None = Field(None, examples=["/Workspace/Users/me@example.com/aops/price-helper"],
+                                       description="개인용: 평가할 폴더 (비우면 만든 곳). 개인용은 등록하지 않으니 지금 폴더를 스냅샷으로 떠서 평가한다")
 
 
 class SelfCheck(BaseModel):
@@ -178,7 +180,7 @@ def self_check(
 )
 def create_evaluation(agent_id: str, body: EvaluationCreate, request: Request) -> EvaluationRun:
     svc = service_for("aops evaluate")
-    return EvaluationRun(**svc.start_evaluation(caller_of(request, svc), agent_id, body.version))
+    return EvaluationRun(**svc.start_evaluation(caller_of(request, svc), agent_id, body.version, body.workspace_path))
 
 
 class GenieCheckRequest(BaseModel):

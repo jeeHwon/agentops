@@ -18,7 +18,7 @@ def test_a_code_agent_is_checked_as_an_agent_bricks_project():
     from aops.dbx.service import check_agent
 
     steps = {s["name"]: s for s in check_agent(project())}
-    assert list(steps) == ["format", "config", "project", "secrets"]  # no skills step for code
+    assert list(steps) == ["format", "config", "project", "tools", "secrets"]  # no skills step for code
     assert steps["project"]["status"] == "passed" and "uv.lock" in steps["project"]["detail"]
     custom = project(**{"agent.toml": b'[agent]\nframework = "openai"\nserver = "custom"\n'})
     assert {s["name"]: s for s in check_agent(custom)}["project"]["status"] == "failed"

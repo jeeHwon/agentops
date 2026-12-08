@@ -425,6 +425,12 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
             out[kind]["checklist"] = review.checklist(out[kind]["body"])
         return out
 
+    def prompt_pieces(self, policy: dict[str, Any], policy_version: int | None, spec: dict[str, Any], kind: str) -> dict[str, dict[str, Any]]:
+        """The pieces the review prompt is made of: the admin's common and kind prompts, and the policy's piece."""
+        pieces = dict(self.active_prompts())
+        pieces["policy"] = review.policy_piece(policy, int(policy_version or 0), spec, kind)
+        return pieces
+
     def review_prompts(self) -> dict[str, Any]:
         rows = self.review_prompt_rows()
         return {"active": self.active_prompts(rows), "history": [{k: v for k, v in r.items() if k != "body"} for r in rows]}
@@ -700,7 +706,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
     def owner_change_pending(self, agent_id: str) -> dict[str, Any] | None:
         """The owner or approver change from a registration that waits for the current owner, if any."""
         row = self.sql.one(f"SELECT version, actor, detail FROM {self.sql.table('agent_events')} WHERE agent_id = :a "
-                           "AND event_type = 'owner_change' ORDER BY event_time DESC LIMIT 1", {"a": agent_id})
+                           "AND event_type = 'owner_change' ORDER BY at DESC LIMIT 1", {"a": agent_id})
         detail = loads(row.get("detail")) if row else None
         if not detail or detail.get("status") != "pending":
             return None
@@ -921,7 +927,8 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
 
     # ── evaluate: the Gate (recorded; a deploy request needs a passed one) ───
 
-    def start_evaluation(self, caller: Caller, agent_id: str, version: str | None = None) -> dict[str, Any]:
+    def start_evaluation(self, caller: Caller, agent_id: str, version: str | None = None,
+                         workspace_path: str | None = None) -> dict[str, Any]:
         agent = self._agent_or_404(agent_id)
         if not self._is_collaborator(caller, agent):
             raise ServiceError(403, "not_collaborator", "담당자·협업자만 평가를 요청할 수 있습니다", "aops evaluate")
@@ -929,8 +936,27 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
             snap = self.no_code_snapshot(agent)
             label = snap["same"]["version"] if snap["same"] else snap["proposed"]
             return self._start_run(caller, agent_id, label, snap["sha"])
+        if agent.get("scope") == "personal":  # never registered: a snapshot of the folder now, kept with its result
+            return self._start_run(caller, agent_id, "snapshot", self.folder_snapshot(caller, agent, workspace_path))
         target = self._version_or_latest(agent_id, version)
         return self._start_run(caller, agent_id, target["version"], target["source_sha256"])
+
+    def folder_snapshot(self, caller: Caller, agent: dict[str, Any], workspace_path: str | None = None) -> str:
+        """The agent folder now, as a zip written once to the registry volume (checks/<sha>.zip). Its hash."""
+        path = workspace_path or (self.agent_workspace(agent["agent_id"]) or {}).get("workspace_path")
+        if not path:
+            raise ServiceError(409, "no_folder", "개인용 에이전트의 폴더를 모릅니다. 폴더 경로를 함께 보내세요", "aops evaluate")
+        found, _ = self.read_workspace_folder(caller, path, agent["agent_id"])
+        data = package.build_entries([(rel, content, 0o644) for rel, content in found]).data
+        sha = package.files_sha256(list(package.read(data).items()))
+        self.sql.run(f"CREATE VOLUME IF NOT EXISTS {self.config.registry}.`{agent['agent_id']}` "
+                     f"COMMENT 'aops 에이전트 {agent['agent_id']}의 평가 스냅샷. 쓰기는 aops 서비스 주체만'")
+        try:
+            self.w.files.upload(nocode.snapshot_path(self.config.registry, agent["agent_id"], sha), io.BytesIO(data), overwrite=False)
+        except Exception as error:
+            if "exist" not in str(error).lower():
+                raise  # the same snapshot was taken before: same name, same content
+        return sha
 
     def _start_run(self, caller: Caller, agent_id: str, version: str, sha: str) -> dict[str, Any]:
         """An evaluate Job run on the content with this hash (a registered version, or a snapshot), under the agent's policy."""
@@ -1054,7 +1080,8 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
                 # If it cannot run, the approver is told so; the request is not rejected for it (and not auto-approved).
                 progress.begin("review", "내용 검토를 시작합니다 (모델이 도구로 모든 파일을 읽음)")
                 try:
-                    checks["review"] = review.review(self.w, files, kind, self.active_prompts(), policy, run["agent_id"],
+                    checks["review"] = review.review(self.w, files, kind, self.prompt_pieces(policy, run.get("policy_version"), spec, kind),
+                                                     policy, run["agent_id"],
                                                      on_event=progress.review_event)
                     steps.append(review.step(checks["review"]))
                     progress.end("review", {"pass": "done", "warn": "warned"}.get(checks["review"]["verdict"], "failed"),
@@ -1082,6 +1109,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
                         steps.append({"name": "evaluate", "status": "skipped",
                                       "detail": "개발용 Genie가 지금 이 버전과 달라 벤치마크를 돌리지 않았습니다 (이 버전이 운영에 나갈 때의 평가를 따릅니다)"})
                 elif kind == "code":
+                    steps.append(self.tool_access_step(files, spec))
                     steps.append(gate_eval.skipped_for_code())
                 else:
                     progress.begin("evaluate", "평가셋 채점을 시작합니다")
@@ -1130,6 +1158,29 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         return {**report, "status": status, "reason": reason, "steps": steps, "results": results, "review": checks.get("review")}
 
     run_validation = run_evaluation  # the Job of servers before 0.1.0.dev16 calls it by this name
+
+    def tool_access_step(self, files: dict[str, bytes], spec: dict[str, Any]) -> dict[str, Any]:
+        """`tools_access` (code): each declared tool the app runs as itself (`auth = "app"`) is there in the production
+        workspace, so the production deploy can grant it to the app. A deploy that cannot grant one fails; this finds it first."""
+        tools = [t for t in validate.declared_tools(files) if t["auth"] == "app" and t["kind"] in ("uc_function", "genie_agent")]
+        if not tools:
+            return {"name": "tools_access", "status": "passed", "detail": "앱 권한으로 쓰는 선언 도구가 없습니다"}
+        try:
+            wc = self.client(self.target_of(spec, "code"))
+        except ServiceError as error:
+            return {"name": "tools_access", "status": "failed", "detail": f"운영 워크스페이스를 정하지 못했습니다: {error.message}"}
+        missing = []
+        for tool in tools:
+            try:
+                if tool["kind"] == "uc_function":
+                    wc.functions.get(tool["target"])
+                else:
+                    wc.genie.get_space(tool["target"])
+            except Exception as error:
+                missing.append(f"{tool['kind']}:{tool['target']} ({type(error).__name__})")
+        return {"name": "tools_access", "status": "failed" if missing else "passed",
+                "detail": ("운영 반영이 앱에 줄 수 없는 도구: " + ", ".join(missing)) if missing
+                else f"선언 도구 {len(tools)}개를 aops 서비스 주체가 운영 워크스페이스에서 찾았습니다 (운영 반영 때 앱에 권한을 줌)"}
 
     def _eval_baseline(self, agent_id: str) -> dict[str, str] | None:
         """The production version's evaluation results (question → assessment). None when nothing is in production."""
@@ -1199,15 +1250,23 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
             "OR (g.decision = 'approved' AND (d.status IS NULL OR d.status = 'running')))", {"a": agent_id})
 
     def _passed_evaluation(self, agent_id: str, version: str, policy_version: int) -> dict[str, Any] | None:
+        """A passed evaluation of the same content under the same policy version and the same admin prompts."""
         target = self.version(agent_id, version)
         if not target:
             return None
-        # by content, not only by number: a no-code version number is only proposed until it is deployed
-        return self.sql.one(f"SELECT validation_run_id FROM {self.sql.table('validation_runs')} WHERE agent_id = :a AND version = :v "
-                            "AND source_sha256 = :sha AND policy_version = :p AND status = 'passed' AND mode = 'job' "
-                            f"{WITH_REVIEW} "
-                            "ORDER BY started_at DESC LIMIT 1",
+        # by content, not only by number
+        rows = self.sql.run(f"SELECT validation_run_id, to_json(checks:review:prompts) AS prompts FROM {self.sql.table('validation_runs')} "
+                            "WHERE agent_id = :a AND version = :v AND source_sha256 = :sha AND policy_version = :p AND status = 'passed' "
+                            f"AND mode = 'job' {WITH_REVIEW} ORDER BY started_at DESC LIMIT 5",
                             {"a": agent_id, "v": version, "sha": target["source_sha256"], "p": policy_version})
+        if not rows:
+            return None
+        now = {k: v["version"] for k, v in self.active_prompts().items()}
+        for row in rows:
+            used = loads(row.get("prompts")) or {}
+            if all(now.get(k) == v for k, v in used.items() if k != "policy"):
+                return row
+        return None
 
     def _follow(self, gate_id: str, timeout: int = 1800) -> None:
         """Background: move the gate on when its validation ends. advance() is also called on every read."""
@@ -2001,6 +2060,11 @@ def check_policy_changes(changes: dict[str, Any]) -> dict[str, Any]:
         out["dev_approvers"] = dev_approver_list(out["dev_approvers"])
     if "required_approvals" in out:
         out["required_approvals"] = max(1, int(out["required_approvals"]))
+    if out.get("review_checklist"):
+        text = str(out["review_checklist"]).strip()
+        if not review.checklist("## 체크리스트\n" + text):
+            raise ServiceError(400, "bad_policy", "내용 검토 추가 항목은 '- <id>: <통과 조건>' 줄입니다")
+        out["review_checklist"] = text
     if "approval_rules" in out:
         rules = []
         for i, rule in enumerate(out["approval_rules"] or []):

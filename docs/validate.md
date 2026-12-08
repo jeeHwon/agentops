@@ -11,7 +11,7 @@
 | 종류 | 단계 |
 | --- | --- |
 | 스킬 | `format` → `config` → `instructions` → `skills` → `evals` → `secrets` |
-| 코드 | `format` → `config` → `project` → `secrets` |
+| 코드 | `format` → `config` → `project` → `tools` → `secrets` |
 | 노코드 | `format` → `definition` → `target` → `secrets` |
 
 ## `format` SPEC.md (스킬 · 코드 · 노코드)
@@ -29,6 +29,7 @@
 | `spec.approvers` | WARN | approvers(배포 요청을 승인할 사람)가 있다. 없으면 정책의 승인 그룹(없으면 요청자가 아닌 누구나)이 승인한다. 정책이 승인자 지정을 요구하면 ERROR | SPEC.md approvers (이메일이나 group:<그룹>, 쉼표로) |
 | `spec.approvers_format` | ERROR | approvers의 값마다 이메일이나 group:<그룹> 형태다 | SPEC.md approvers |
 | `spec.approvers_other` | ERROR | approvers에 담당자(owner) 말고 한 명(또는 그룹) 이상 있다 (본인 요청은 본인이 승인할 수 없다) | SPEC.md approvers |
+| `spec.policy` | ERROR | 프로젝트 정책이 정한 SPEC 필수 항목이 차 있고 값이 허용 값이다 | SPEC.md (정책 화면의 SPEC 필수 항목) |
 | `spec.approvers_exist` | ERROR | approvers의 사람·그룹이 이 워크스페이스에 있다 (서버에서만 확인) | SPEC.md approvers (워크스페이스 계정·그룹 이름) |
 | `spec.target_workspace` | ERROR | target_workspace(운영 워크스페이스)를 적었으면 정책의 운영 워크스페이스 중 하나다 (비우면 정책의 기본 운영 워크스페이스) | SPEC.md target_workspace (aops admin setup --workspace의 이름) |
 | `nocode.consumer_group` (노코드) | WARN | 공개 그룹(consumer_group)이 있다. 없으면 운영용 Genie는 담당자·담당 팀만 쓴다 | 에이전트 폴더의 SPEC.md consumer_group |
@@ -75,6 +76,14 @@
 | `project.command` | WARN | app.yaml에 앱을 띄우는 command가 있다 | app.yaml command |
 | `project.lock` | WARN | uv.lock으로 의존 버전이 고정돼 있다 (없으면 배포 때마다 최신 버전) | uv lock으로 uv.lock 만들기 |
 | `project.sample` | WARN | 템플릿 샘플 도구(agent/tools/sample_tool.py)를 지웠거나 내 도구로 바꿨다 | agent/tools/ |
+
+## `tools` 도구·모델 (코드)
+
+| 규칙 | 수준 | 보는 것 | 고치는 곳 |
+| --- | --- | --- | --- |
+| `tools.declared` | ERROR | agent.toml에 선언한 도구(종류·대상)가 정책의 허용 목록 안에 있다 (목록이 비면 모두 허용) | agent.toml [[tools]] (정책 화면의 코드 기반 도구) |
+| `tools.code_only` | WARN | 코드 안에만 있는 도구(Python 도구·MCP 서버·직접 부르는 API)가 없다. 있으면 목록을 보여 주고 내용 검토가 판단한다 | agent/tools/, agent/mcps.py (선언할 수 있는 것은 agent.toml로) |
+| `tools.model` | ERROR | 쓰는 모델이 정책의 허용 모델 안에 있다 (목록이 비면 모두 허용) | agent.toml [experimental.model_services], agent/agent.py의 모델 이름 |
 
 ## `definition` Genie 정의 규칙 (노코드)
 

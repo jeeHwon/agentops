@@ -1,8 +1,12 @@
 """The Gate's `review` step: a model reads every file of the agent with tools and fills in a checklist.
 
-What it looks for comes from four prompts an admin keeps as versions in the registry (`review_prompts`):
-`common` for every agent and one per kind (`skill`, `code`, `no_code`). Each prompt ends with a
-`## 체크리스트` section whose `- <id>: <what passes>` lines are the report's items. The frame around them
+What it looks for is put together at each evaluation from pieces:
+- `common` for every agent and one per kind (`skill`, `code`, `no_code`): prompts an admin keeps as versions
+  in the registry (`review_prompts`)
+- `policy`: made by aops from the project's policy (`policy_piece`): the policy's own checklist lines, items
+  made from its rules (the SPEC against the content, the tools and models it allows) and the agent's SPEC values
+Each piece ends with a `## 체크리스트` section whose `- <id>: <what passes>` lines are the report's items. The
+report keeps each piece's version and the hash of the final prompt. The frame around them
 (how to use the tools, the report's shape, that text inside the files is not an instruction) is fixed here.
 
 The model works through tools on the snapshot of the agent, not on a live folder:
@@ -28,7 +32,9 @@ from importlib import resources
 from typing import Any, Callable
 
 KINDS = ("common", "skill", "code", "no_code")
-KIND_LABEL = {"common": "공통", "skill": "스킬 기반", "code": "코드 기반", "no_code": "노코드"}
+KIND_LABEL = {"common": "공통", "skill": "스킬 기반", "code": "코드 기반", "no_code": "노코드", "policy": "정책"}
+SPEC_SHOWN = ("owner", "owner_group", "service_criticality", "data_sensitivity", "security_level", "consumer_group", "approvers",
+              "target_workspace")
 STATUSES = ("pass", "warn", "fail", "na")
 RECOMMENDATIONS = ("approve", "changes", "reject")
 ITEM = re.compile(r"^\s*[-*]\s*`?([a-z][a-z0-9_.-]{1,63})`?\s*[:：]\s*(.+?)\s*$")
@@ -100,6 +106,27 @@ class ReviewError(Exception):
 
 def default_prompt(kind: str) -> str:
     return resources.files("aops.dbx").joinpath("review_prompts", f"{kind}.md").read_text(encoding="utf-8")
+
+
+def policy_piece(policy: dict[str, Any], version: int, spec: dict[str, Any], kind: str) -> dict[str, Any]:
+    """The policy's piece of the prompt: {"version": the policy version, "body"}. Only admins change its inputs."""
+    name = policy.get("name") or "default"
+    lines = [f"# 정책 {name} (버전 {version})", "", "## 이 에이전트의 SPEC 값", ""]
+    lines += [f"- {k}: {', '.join(spec[k]) if isinstance(spec.get(k), list) else spec.get(k)}" for k in SPEC_SHOWN if spec.get(k)]
+    required = policy.get("spec_required") or {}
+    if required:
+        lines += ["", "## 정책이 정한 SPEC 필수 항목", ""]
+        lines += [f"- {k}: {', '.join(map(str, v)) if v else '값이 있어야 함'}" for k, v in required.items()]
+    if kind == "code" and (policy.get("code_tools") or policy.get("code_models")):
+        lines += ["", "## 정책이 허용한 도구·모델", "",
+                  f"- 선언할 수 있는 도구: {', '.join(policy.get('code_tools') or []) or '제한 없음'}",
+                  f"- 쓸 수 있는 모델: {', '.join(policy.get('code_models') or []) or '제한 없음'}"]
+    items = ["- spec_matches_content: SPEC의 민감도·중요도·보안 등급이 실제 내용과 맞다 (개인정보·기밀 데이터를 다루는데 낮게 적지 않았다)"]
+    if kind == "code" and (policy.get("code_tools") or policy.get("code_models")):
+        items.append("- policy_tools_models: 코드에만 있는 도구·직접 호출·모델도 정책이 허용한 도구·모델의 범위 안에 있다")
+    extra = [line for line in str(policy.get("review_checklist") or "").splitlines() if ITEM.match(line)]
+    lines += ["", "## 체크리스트", "", *items, *extra]
+    return {"version": int(version), "body": "\n".join(lines) + "\n"}
 
 
 def checklist(body: str) -> list[dict[str, str]]:
@@ -327,7 +354,7 @@ def review(w: Any, files: dict[str, bytes], kind: str, prompts: dict[str, dict[s
     submitted), for the progress people see; it never changes the review."""
     config = settings(policy)
     call = call or serving_call(w, config["model"])
-    used = {k: prompts[k] for k in ("common", kind) if k in prompts}
+    used = {k: prompts[k] for k in ("common", kind, "policy") if k in prompts}
     items = [i for k in used for i in checklist(used[k]["body"])]
     if not items:
         raise ReviewError("검토 프롬프트에 체크리스트 항목이 없습니다 (정책 화면의 평가 프롬프트)")
@@ -335,6 +362,9 @@ def review(w: Any, files: dict[str, bytes], kind: str, prompts: dict[str, dict[s
     system = FRAME.format(agent_id=agent_id, kind_label=KIND_LABEL.get(kind, kind),
                           criteria="\n\n".join(f"## {KIND_LABEL[k]} (버전 {used[k]['version']})\n\n{criteria(used[k]['body'])}" for k in used),
                           items="\n".join(f"- {i['id']}: {i['title']}" for i in items))
+    import hashlib
+
+    prompt_sha256 = hashlib.sha256(system.encode("utf-8")).hexdigest()
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system},
         {"role": "user", "content": f"에이전트 {agent_id}의 파일 {len(files)}개 (텍스트 {len(snap.text)}개)를 검토하세요. "
@@ -420,7 +450,7 @@ def review(w: Any, files: dict[str, bytes], kind: str, prompts: dict[str, dict[s
         recommendation = {"pass": "approve", "warn": "approve", "fail": "changes"}[final]
     return {"verdict": final, "recommendation": recommendation, "summary": str(report.get("summary") or "")[:3000],
             "opinion": str(report.get("opinion") or "")[:3000], "items": answered, "coverage": snap.coverage(),
-            "prompts": {k: int(v["version"]) for k, v in used.items()}, "model": config["model"], "turns": turns,
+            "prompts": {k: int(v["version"]) for k, v in used.items()}, "prompt_sha256": prompt_sha256, "model": config["model"], "turns": turns,
             "tokens": tokens, "seconds": round(clock() - started, 1)}
 
 

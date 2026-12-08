@@ -449,7 +449,8 @@ async function agentPage(root, id, params) {
       act: personal || !isCollab ? null : h("a", { class: "btn small", href: `#/register?agent=${enc(id)}${noCode ? "&genie=1" : ws ? `&path=${enc(ws.workspace_path)}` : ""}` }, act("register")) },
     { key: "evaluate", state: evalState, title: "평가",
       text: agent.last_validation ? evalBadge(agent.last_validation, agent.last_review) : "배포 요청 때 돎 (미리 돌려도 됨)",
-      act: stepBtn("evaluate", () => openEvaluate(id, noCode ? null : latest && latest.version), noCode ? !nc || !nc.dev_space_id || !isCollab : !latest || !isCollab, only) },
+      act: stepBtn("evaluate", () => personal && !noCode ? openEvaluate(id, null, ws && ws.workspace_path) : openEvaluate(id, noCode ? null : latest && latest.version),
+        noCode ? !nc || !nc.dev_space_id || !isCollab : personal ? !ws || !isCollab : !latest || !isCollab, only) },
     { key: "approve", state: openGate ? (openGate.decision === "pending_approval" ? "warn" : "run") : lastGate && lastGate.decision === "rejected" ? "bad" : lastGate ? "done" : "wait",
       title: "승인", text: openGate ? [badge("decision", openGate.decision), ` ${openGate.version}`] : lastGate ? [badge("decision", lastGate.decision), ` ${lastGate.version}`]
         : agent.approvers.length ? `승인자 ${agent.approvers.join(", ")}` : "승인자: 정책의 승인 그룹",
@@ -761,13 +762,13 @@ function watchProgress(runId, box, { compact = false, onDone } = {}) {
     return true;
   });
 }
-function openEvaluate(id, version) {
-  const status = h("div", { class: "row" }, h("b", { class: "mono" }, `${id} ${version || "(지금 개발용 정의)"}`));
+function openEvaluate(id, version, workspacePath) {
+  const status = h("div", { class: "row" }, h("b", { class: "mono" }, `${id} ${version || (workspacePath ? "(지금 폴더)" : "(지금 개발용 정의)")}`));
   const live = h("div", { class: "mt" }, h("div", { class: "muted" }, h("span", { class: "spinner" }), " 평가를 요청하는 중…"));
   const results = h("div", {});
   const m = modal([act("evaluate"), `: ${id}`], h("div", {}, status, live, results), [{ label: "닫기", run: (close) => close() }], { wide: true });
   let finished = false;
-  post(`/agents/${enc(id)}/evaluations`, { version }).then((run) => {
+  post(`/agents/${enc(id)}/evaluations`, { version, workspace_path: workspacePath || null }).then((run) => {
     const timer = watchProgress(run.validation_run_id, live, { onDone: async () => {
       const r = await get(`/evaluations/${enc(run.validation_run_id)}`).catch(() => null);
       if (!r) return;
@@ -1897,6 +1898,7 @@ async function policyPage(root, params) {
     try {
       const saved = await post("/admin/policies", { name, ...pick, approver_group: group.value.trim(), approvers_required: required.checked,
         required_approvals: Number(count.value) || 1, approval_rules: rules,
+        spec_required: specMap(), review_checklist: checklistText.value.trim(), code_tools: lines(tools), code_models: lines(models),
         dev_approvers: devApprovers.value.split(",").map((x) => x.trim()).filter(Boolean) });
       toast(`${name === "default" ? "조직 기본 정책" : name} v${saved.policy_version} 적용`, "ok");
       if (!current) location.hash = `#/policy?name=${enc(name)}`; else render();
@@ -1904,6 +1906,29 @@ async function policyPage(root, params) {
   };
   const git = settings.git;
   const label = name === "default" ? "조직 기본 정책" : `정책 ${name}`;
+  const specRequired = h("textarea", { class: "mono", rows: 4, disabled: !isAdmin, placeholder: "owner_group\ndata_sensitivity: internal, confidential" },
+    Object.entries(pol.spec_required || {}).map(([k, v]) => (v && v.length ? `${k}: ${v.join(", ")}` : k)).join("\n"));
+  const checklistText = h("textarea", { class: "mono", rows: 4, disabled: !isAdmin, placeholder: "- hr_terms: 인사 용어집의 표현을 쓴다" }, pol.review_checklist || "");
+  const tools = h("textarea", { class: "mono", rows: 3, disabled: !isAdmin, placeholder: "uc_function:main.hr.*\ngenie_agent:*\n(비우면 모두 허용)" }, (pol.code_tools || []).join("\n"));
+  const models = h("textarea", { class: "mono", rows: 2, disabled: !isAdmin, placeholder: "system.ai.claude-*\n(비우면 모두 허용)" }, (pol.code_models || []).join("\n"));
+  pick.code_only_tools = pol.code_only_tools || "WARN";
+  const lines = (el) => el.value.split("\n").map((x) => x.trim()).filter(Boolean);
+  const specMap = () => Object.fromEntries(lines(specRequired).map((line) => {
+    const [k, rest] = line.split(":");
+    const values = (rest || "").split(",").map((x) => x.trim()).filter(Boolean);
+    return [k.trim(), values.length ? values : null];
+  }));
+  const evalCard = h("div", { class: "card pad mt" }, h("h2", {}, `평가 항목 (${label})`),
+    h("div", { class: "grid two" },
+      h("label", { class: "field" }, h("span", {}, "SPEC 필수 항목 (한 줄에 하나, 허용 값은 콜론 뒤에)"), specRequired,
+        h("small", {}, "비어 있거나 허용 값이 아니면 셀프 체크·평가 ERROR")),
+      h("label", { class: "field" }, h("span", {}, "내용 검토 추가 항목"), checklistText,
+        h("small", {}, "이 정책에서만 보는 항목. aops가 'SPEC 값과 실제 내용 대조' 항목과 에이전트의 SPEC 값을 늘 덧붙입니다"))),
+    h("div", { class: "grid two" },
+      h("label", { class: "field" }, h("span", {}, "코드 기반: 선언할 수 있는 도구 (<종류>:<대상>)"), tools,
+        h("small", {}, "종류: uc_function · mcp · genie_agent · genie_one · sandbox. 어기면 ERROR")),
+      h("div", {}, h("label", { class: "field" }, h("span", {}, "코드 기반: 쓸 수 있는 모델"), models),
+        h("div", { class: "field" }, h("span", {}, "코드에만 있는 도구"), segFor("code_only_tools", [["WARN", "WARN (보여 주기)"], ["ERROR", "ERROR (막기)"]])))));
   root.replaceChildren(
     pageHead("정책·평가 프롬프트", current ? `${label} v${current.policy_version} · ${current.created_by} · ${when(current.created_at)}`
       : name === "default" ? "조직 기본 정책을 아직 올리지 않았습니다 (aops 기본값을 씀)" : `새 정책 ${name}: 저장하면 만들어집니다`, [], "aops admin setup --only policy", "sliders"),
@@ -1939,6 +1964,8 @@ async function policyPage(root, params) {
           h("dt", {}, "스킬의 운영 반영"), h("dd", {}, settings.skill_target === "registry" ? "레지스트리만" : "자동 (UC 스킬, 못 쓰면 레지스트리만)"),
           h("dt", {}, "Git 사본"), h("dd", {}, git ? `${git.provider} · ${git.owner} · 연결 ${git.connection} · ${git.mode} (저장소 ${git.repo_prefix}<agent_id>)` : "꺼짐")),
         h("div", { class: "muted mt-s" }, "설정은 aops admin setup으로 바꿉니다."))),
+    evalCard,
+    isAdmin ? h("div", { class: "row mt-s" }, h("span", { class: "right" }, h("button", { class: "btn primary", onclick: save }, current ? "새 버전으로 적용" : "이 정책 만들기"))) : null,
     workspacesCard(settings),
     await reviewPromptsCard(isAdmin),
     h("div", { class: "card mt", "data-tour": "pol-history" }, h("h2", { class: "pad" }, `${label}의 버전`), h("table", { class: "data" },
