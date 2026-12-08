@@ -52,6 +52,15 @@ DEFAULT_POLICY = {
     # recorded as an exception. Empty in a real setup; an admin sets it while testing alone.
     "dev_approvers": [],
 }
+# Settings: one for the whole install (where things are, which workspaces, Git, ...). Kept in the policies table as
+# the reserved name "_settings"; a registry from before keeps them in the default policy and they are read from there.
+SETTINGS = "_settings"
+SETTINGS_TTL = 30  # seconds the settings are kept (an admin's change shows within this)
+SETTINGS_KEYS = ("workspaces", "roles", "default_target", "default_prod", "workspace_credentials", "git", "project_root",
+                 "project_catalog", "project_name_pattern", "security_levels", "skill_target", "package_index", "trace",
+                 "finder")
+DEFAULT_SETTINGS = {"security_levels": ["general", "important", "secret"], "skill_target": "auto"}
+POLICY_NAME = re.compile(r"^[a-z][a-z0-9-]{1,30}[a-z0-9]$")  # a named policy ("default" is the organization's)
 # Gate steps shown to the approver that do not reject a request: the content review and the quality evaluation
 ADVISORY = ("review", "evaluate")
 # A passed evaluation is reused for a deploy request only if it has the approver's report (runs before 0.1.0.dev18 have none)
@@ -218,12 +227,63 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
 
     # ── registry reads ──────────────────────────────────────────────────────
 
-    def policy(self) -> tuple[int, dict[str, Any]]:
-        row = self.sql.one(f"SELECT policy_version, body FROM {self.sql.table('policies')} WHERE status = 'active' "
-                           "ORDER BY policy_version DESC LIMIT 1")
+    def _active_row(self, name: str) -> dict[str, Any] | None:
+        """The active row of one policy name. A registry without the name column has one policy: the default."""
+        try:
+            return self.sql.one(f"SELECT policy_version, body FROM {self.sql.table('policies')} WHERE status = 'active' "
+                                "AND coalesce(name, 'default') = :n ORDER BY policy_version DESC LIMIT 1", {"n": name})
+        except Exception as error:
+            if "name" not in str(error).lower() or name not in ("default", SETTINGS):
+                raise
+            row = self.sql.one(f"SELECT policy_version, body FROM {self.sql.table('policies')} WHERE status = 'active' "
+                               "ORDER BY policy_version DESC LIMIT 1")
+            return None if name == SETTINGS else row
+
+    def settings(self) -> dict[str, Any]:
+        """The install's settings: the `_settings` row over what an older registry kept in its default policy."""
+        cached = self.__dict__.get("_settings")
+        if cached and time.time() - cached[0] < SETTINGS_TTL:
+            return cached[1]
+        legacy = loads((self._active_row("default") or {}).get("body")) or {}
+        row = self._active_row(SETTINGS)
+        body = {**DEFAULT_SETTINGS, **{k: v for k, v in legacy.items() if k in SETTINGS_KEYS}, **(loads((row or {}).get("body")) or {})}
+        self.__dict__["_settings"] = (time.time(), body)
+        return body
+
+    def policy(self, name: str | None = None) -> tuple[int, dict[str, Any]]:
+        """(version, rules) of a named policy; the organization's default when no name is given or it is not there.
+        The rules carry the settings they read (security levels) so a check gets one dict."""
+        name = name or "default"
+        row = self._active_row(name)
+        if not row and name != "default":
+            return self.policy()
+        view = {k: self.settings()[k] for k in ("security_levels",) if k in self.settings()}
         if not row:
-            return 0, dict(DEFAULT_POLICY)
-        return int(row["policy_version"]), {**DEFAULT_POLICY, **loads(row["body"])}
+            return 0, {**DEFAULT_POLICY, **view, "name": "default"}
+        body = {k: v for k, v in (loads(row["body"]) or {}).items() if k not in SETTINGS_KEYS}
+        return int(row["policy_version"]), {**DEFAULT_POLICY, **body, **view, "name": name}
+
+    def policy_at(self, version: int | None) -> dict[str, Any]:
+        """The policy a request or an evaluation was made under (its version), whatever its name."""
+        if not version:
+            return self.policy()[1]
+        row = self.sql.one(f"SELECT * FROM {self.sql.table('policies')} WHERE policy_version = :v", {"v": int(version)})
+        if not row:
+            return self.policy()[1]
+        body = {k: v for k, v in (loads(row["body"]) or {}).items() if k not in SETTINGS_KEYS}
+        return {**DEFAULT_POLICY, **body, "security_levels": self.settings().get("security_levels"), "name": row.get("name") or "default"}
+
+    def policy_name_for(self, agent: dict[str, Any] | None) -> str:
+        """The project's assigned policy; personal agents and projects without one follow the organization's."""
+        project = (agent or {}).get("project_id")
+        if not project or (agent or {}).get("scope") == "personal":
+            return "default"
+        return (self.project(project) or {}).get("policy") or "default"
+
+    def policy_for(self, agent: dict[str, Any] | str | None) -> tuple[int, dict[str, Any]]:
+        if isinstance(agent, str):
+            agent = self.agent(agent)
+        return self.policy(self.policy_name_for(agent))
 
     def agent(self, agent_id: str) -> dict[str, Any] | None:
         return self.sql.one(f"SELECT * FROM {self.sql.table('agents')} WHERE agent_id = :id", {"id": agent_id})
@@ -320,12 +380,23 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
             row["detail"] = loads(row.get("detail")) or {}
         return rows
 
-    def policies(self) -> list[dict[str, Any]]:
+    def policies(self, name: str | None = None) -> list[dict[str, Any]]:
+        """Policy versions, newest first: every name but the settings (or one name)."""
         rows = self.sql.run(f"SELECT * FROM {self.sql.table('policies')} ORDER BY policy_version DESC")
+        out = []
         for row in rows:
+            row["name"] = row.get("name") or "default"
+            if row["name"] == SETTINGS or (name and row["name"] != name):
+                continue
             row["policy_version"] = int(row["policy_version"])
-            row["body"] = {**DEFAULT_POLICY, **(loads(row.get("body")) or {})}
-        return rows
+            row["body"] = {**DEFAULT_POLICY, **{k: v for k, v in (loads(row.get("body")) or {}).items() if k not in SETTINGS_KEYS}}
+            out.append(row)
+        return out
+
+    def policy_names(self) -> list[str]:
+        """The policies there are: "default" first, then the named ones that are active."""
+        names = {r["name"] for r in self.policies() if r["status"] == "active"}
+        return ["default"] + sorted(names - {"default"})
 
     # ── review prompts (the Gate's content review) ──────────────────────────
 
@@ -417,29 +488,44 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         ws = self.caller_workspace(caller)
         return {"user": caller.email, "groups": caller.groups, "roles": roles, "workspace": ws.summary()}
 
-    def set_policy(self, caller: Caller, changes: dict[str, Any]) -> dict[str, Any]:
-        """A new policy version from the console. Workspace admins only; keys that are not changed (Git) stay."""
+    def set_policy(self, caller: Caller, changes: dict[str, Any], name: str = "default") -> dict[str, Any]:
+        """A new version of one policy (the organization's "default", or a named one: a new name makes it). Admins only.
+        Keys that are not changed stay; settings are not policy and are not written here."""
         if not is_admin(caller):
-            raise ServiceError(403, "not_admin", "정책은 워크스페이스 관리자(admins)만 바꿉니다", "aops admin setup --only policy")
-        allowed = {"validation_mode": {"mandatory", "optional", "exempt"}, "approval_mode": {"required", "optional", "auto"}}
-        for key, values in allowed.items():
-            if key in changes and changes[key] not in values:
-                raise ServiceError(400, "bad_policy", f"{key}는 {', '.join(sorted(values))} 중 하나입니다")
-        if "approvers_required" in changes:
-            changes["approvers_required"] = bool(changes["approvers_required"])
-        if "dev_approvers" in changes:
-            changes["dev_approvers"] = dev_approver_list(changes["dev_approvers"])
-        version, current = self.policy()
-        body = {**current, **{k: v for k, v in changes.items() if k in (*allowed, "approver_group", "approvers_required", "dev_approvers")}}
-        if body == current and version:
-            return self.policies()[0]
-        new_version = version + 1
-        self.sql.atomic([
-            (f"UPDATE {self.sql.table('policies')} SET status = 'retired' WHERE status = 'active'", {}),
-            (f"INSERT INTO {self.sql.table('policies')} VALUES (:v, 'active', parse_json(:b), :by, current_timestamp())",
-             {"v": new_version, "b": body, "by": caller.email}),
-        ])
-        return self.policies()[0]
+            raise ServiceError(403, "not_admin", "정책은 관리자만 바꿉니다", "console 관리 → 정책")
+        name = (name or "default").strip()
+        if name != "default" and not POLICY_NAME.match(name):
+            raise ServiceError(400, "bad_policy_name", "정책 이름은 영문 소문자로 시작하고 영문 소문자·숫자·하이픈 3~32자입니다", "console 관리 → 정책")
+        changes = check_policy_changes(changes)
+        version, current = self.policy(name)
+        exists = current.get("name") == name and bool(version)
+        base = {k: v for k, v in current.items() if k not in ("name", "security_levels")} if exists else dict(DEFAULT_POLICY)
+        body = {**base, **changes}
+        if exists and body == base:
+            return self.policies(name)[0]
+        top = max([r["policy_version"] for r in self.policies()] + [version, self._settings_version()])
+        insert = (f"INSERT INTO {self.sql.table('policies')} (policy_version, status, body, created_by, created_at, name) "
+                  "VALUES (:v, 'active', parse_json(:b), :by, current_timestamp(), :n)")
+        statements: list[tuple[str, dict[str, Any]]] = []
+        if name == "default" and not self._active_row(SETTINGS):
+            # a registry from before keeps its settings in the default policy: they move to their own row first
+            legacy = {k: v for k, v in (loads((self._active_row("default") or {}).get("body")) or {}).items() if k in SETTINGS_KEYS}
+            if legacy:
+                top += 1
+                statements.append((insert, {"v": top, "b": legacy, "by": caller.email, "n": SETTINGS}))
+        statements += [
+            (f"UPDATE {self.sql.table('policies')} SET status = 'retired' WHERE status = 'active' AND coalesce(name, 'default') = :n", {"n": name}),
+            (insert, {"v": top + 1, "b": body, "by": caller.email, "n": name}),
+        ]
+        self.sql.atomic(statements)
+        self.__dict__.pop("_settings", None)
+        rows = self.policies(name)
+        return rows[0] if rows else {"name": name, "policy_version": top + 1, "status": "active", "body": body,
+                                     "created_by": caller.email, "created_at": None}
+
+    def _settings_version(self) -> int:
+        row = self._active_row(SETTINGS)
+        return int(row["policy_version"]) if row else 0
 
     def event(self, agent_id: str, version: str | None, kind: str, actor: str, detail: dict[str, Any] | None = None) -> None:
         self.sql.run(*self._event_statement(agent_id, version, kind, actor, detail))
@@ -657,7 +743,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
     # ── Git mirror (optional) ───────────────────────────────────────────────
 
     def _github(self) -> GitHub | None:
-        settings = GitSettings.from_policy(self.policy()[1])
+        settings = GitSettings.from_policy(self.settings())
         return GitHub(settings, proxy_transport(self.w, settings.connection)) if settings else None
 
     def git_records(self, agent_id: str) -> dict[str, dict[str, Any]]:
@@ -807,7 +893,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
                 raise ServiceError(403, "not_collaborator", "담당자·협업자만 개발용 Genie를 점검할 수 있습니다", "aops validate")
             genie = self.genie_agent(agent_id) or {}
             files = nocode.bundle(agent_id, self._folder_spec(genie, agent), self._dev_definition(genie))
-            steps = nocode.check_steps(files, self.policy()[1], self.principal_exists)
+            steps = nocode.check_steps(files, self.policy_for(agent)[1], self.principal_exists)
             source = f"개발용 Genie {genie.get('dev_space_id')} (지금 정의와 폴더의 SPEC.md)"
         else:
             if data is not None:
@@ -827,7 +913,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
                 target = self._version_or_latest(agent_id, version)
                 files = package.read(self.w.files.download(target["artifact_path"]).contents.read())
                 source = f"등록 버전 {target['version']}"
-            steps = check_agent(files, self.policy()[1], self.principal_exists)
+            steps = check_agent(files, self.policy_for(agent)[1], self.principal_exists)
         spec = package.front_matter(files.get("SPEC.md", b"").decode("utf-8", "replace"))
         return {"agent_id": agent_id, "build_type": (agent or {}).get("build_type") or str(spec.get("build_type") or "skill").replace("-", "_"),
                 "source": source, "status": "passed" if all(s["status"] != "failed" for s in steps) else "failed",
@@ -847,8 +933,8 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         return self._start_run(caller, agent_id, target["version"], target["source_sha256"])
 
     def _start_run(self, caller: Caller, agent_id: str, version: str, sha: str) -> dict[str, Any]:
-        """An evaluate Job run on the content with this hash (a registered version, or a no-code snapshot)."""
-        policy_version, _ = self.policy()
+        """An evaluate Job run on the content with this hash (a registered version, or a snapshot), under the agent's policy."""
+        policy_version, _ = self.policy_for(agent_id)
         run_id = now_id()
         self.sql.run(
             f"INSERT INTO {self.sql.table('validation_runs')} VALUES (:r, :a, :v, :sha, :p, 'job', 'queued', NULL, NULL, NULL, NULL, "
@@ -950,7 +1036,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
             files = package.read(data)
             report["files"] = sorted(files)
             spec = package.front_matter(files.get("SPEC.md", b"").decode("utf-8", "replace"))
-            _, policy = self.policy()
+            policy = self.policy_at(run.get("policy_version"))  # the policy the run was started under
             stale = benchmarked = False
             kind = agent.get("build_type") or validate.kind_of(files)
             progress.kind(kind)
@@ -1074,7 +1160,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
             return self.advance(open_gate["gate_id"])  # the same request again: keep following it
         if open_gate:
             raise gate_open_error(open_gate)
-        policy_version, policy = self.policy()
+        policy_version, policy = self.policy_for(agent)
         approvers = validate.approvers_of(loads(agent.get("spec")) or loads(target.get("spec")) or {})  # the registry's, confirmed by the owner
         self.check_someone_approves(caller, approvers, policy)
         place = self.target_of(loads(target.get("spec")) or {}, agent.get("build_type") or "skill")
@@ -1240,15 +1326,13 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
                 row["approvers"] = loads(record.get("approvers")) or []
                 row["target_workspace"] = record.get("target_workspace")
         if to_approve:
-            _, policy = self.policy()
-            dev = self._dev_approver(caller, policy)
-            rows = [r for r in rows if dev or (r["requester"] != caller.email and self._is_approver(caller, r, policy))]
+            rows = [r for r in rows if self.can_approve(caller, {**r, "decision": "pending_approval"})]
         return rows[:cut]
 
     def _check_approver(self, caller: Caller, gate: dict[str, Any], action: str) -> None:
         if gate["decision"] != "pending_approval":
             raise ServiceError(409, "not_pending", f"승인 대기 중인 요청이 아닙니다 ({gate['decision']})", f"aops {action}")
-        _, policy = self.policy()
+        policy = self.policy_at(gate.get("policy_version"))
         if self._dev_approver(caller, policy):
             return  # the development exception (policy dev_approvers): recorded as such on approval
         if caller.email == gate["requester"]:
@@ -1576,11 +1660,11 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
 
     def approval_exception(self, caller: Caller, gate: dict[str, Any], policy: dict[str, Any] | None = None) -> bool:
         """Would this approval only stand on the development exception (own request, or not a named approver)?"""
-        policy = policy or self.policy()[1]
+        policy = policy or self.policy_at(gate.get("policy_version"))
         return self._dev_approver(caller, policy) and (caller.email == gate["requester"] or not self._is_approver(caller, gate, policy))
 
     def can_approve(self, caller: Caller, gate: dict[str, Any]) -> bool:
-        policy = self.policy()[1]
+        policy = self.policy_at(gate.get("policy_version"))
         return gate["decision"] == "pending_approval" and (
             self._dev_approver(caller, policy) or (caller.email != gate["requester"] and self._is_approver(caller, gate, policy)))
 
@@ -1857,6 +1941,34 @@ def dev_approver_list(value: Any) -> list[str]:
     if bad:
         raise ServiceError(400, "bad_policy", f"dev_approvers는 이메일입니다: {', '.join(bad)}")
     return list(dict.fromkeys(out))
+
+
+POLICY_KEYS = {"validation_mode", "approval_mode", "approval_channel", "approver_group", "required_approvals", "approvers_required",
+               "dev_approvers", "separation", "approval_rules", "spec_required", "review_checklist", "code_tools", "code_models",
+               "code_only_tools", "review", "evaluate", "no_code", "dev_traces"}
+
+
+def check_policy_changes(changes: dict[str, Any]) -> dict[str, Any]:
+    """The rule keys of a policy change, checked; settings and unknown keys are refused."""
+    unknown = sorted(set(changes) - POLICY_KEYS)
+    if unknown:
+        settings = [k for k in unknown if k in SETTINGS_KEYS]
+        raise ServiceError(400, "bad_policy", (f"{', '.join(settings)}는 정책이 아니라 설정입니다 (aops admin setup)" if settings
+                                               else f"모르는 정책 항목입니다: {', '.join(unknown)}"))
+    allowed = {"validation_mode": {"mandatory", "optional", "exempt"}, "approval_mode": {"required", "optional", "auto"},
+               "approval_channel": {"console", "external"}, "separation": {"self_allowed", "no_self", "no_team"},
+               "code_only_tools": {"WARN", "ERROR"}}
+    for key, values in allowed.items():
+        if key in changes and changes[key] not in values:
+            raise ServiceError(400, "bad_policy", f"{key}는 {', '.join(sorted(values))} 중 하나입니다")
+    out = dict(changes)
+    if "approvers_required" in out:
+        out["approvers_required"] = bool(out["approvers_required"])
+    if "dev_approvers" in out:
+        out["dev_approvers"] = dev_approver_list(out["dev_approvers"])
+    if "required_approvals" in out:
+        out["required_approvals"] = max(1, int(out["required_approvals"]))
+    return out
 
 
 def is_admin(caller: Caller) -> bool:

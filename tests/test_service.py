@@ -63,7 +63,8 @@ def gate_service(gate, policy=None, spec=None):
     svc.sql = FakeSql()
     svc.events = []
     svc.gate = lambda gate_id: dict(gate)
-    svc.policy = lambda: (1, {**DEFAULT_POLICY, **(policy or {})})
+    svc.policy = lambda name=None: (1, {**DEFAULT_POLICY, **(policy or {})})
+    svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
     svc.version = lambda agent_id, version: {"spec": spec or {}}
     svc.event = lambda agent_id, version, kind, actor, detail: svc.events.append((kind, actor))
     svc._agent_or_404 = lambda agent_id: {"agent_id": agent_id, "owner": "owner@x.com", "owner_group": "team"}

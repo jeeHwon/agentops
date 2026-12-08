@@ -89,9 +89,9 @@
 | `aops harness use` | `PUT /api/v1/agents/{agent_id}/harness` |
 | `aops harness install` | 없음: 실행 파일을 그 PC에 설치하는 일이다. 서버의 세션은 Sandbox 이미지로 관리한다 |
 | `aops harness upgrade` | 없음: 실행 파일을 그 PC에서 올리는 일이다. 서버의 세션은 Sandbox 이미지로 관리한다 |
-| `aops admin setup` | `GET /api/v1/admin/setup` |
+| `aops admin setup` | `GET /api/v1/admin/setup`<br>`GET /api/v1/admin/settings` |
 | `aops admin setup --apply` | `POST /api/v1/admin/setup` |
-| `aops admin policy show` | `GET /api/v1/admin/policies`<br>`GET /api/v1/admin/policies/current` |
+| `aops admin policy show` | `GET /api/v1/admin/policies`<br>`GET /api/v1/admin/policies/names`<br>`GET /api/v1/admin/policies/current` |
 | `aops admin policy set` | `POST /api/v1/admin/policies` |
 | `aops admin policy diff` | `GET /api/v1/admin/policies/diff` |
 | `aops serve` | 없음: 이 API 서버를 띄우는 명령이다 |

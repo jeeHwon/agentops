@@ -38,7 +38,7 @@ class ProjectsMixin:
 
     def project_settings(self) -> dict[str, Any]:
         """Projects root, project catalog (default: the registry's own catalog) and the name pattern, from the settings."""
-        _, body = self.policy()
+        body = self.settings()
         return {"root": (body.get("project_root") or rules.DEFAULT_ROOT).rstrip("/"),
                 "catalog": body.get("project_catalog") or self.config.catalog,
                 "pattern": body.get("project_name_pattern") or None}
@@ -289,6 +289,9 @@ class ProjectsMixin:
 
         if not is_admin(caller):
             raise ServiceError(403, "not_admin", "프로젝트의 정책은 관리자만 지정합니다", "aops project policy")
+        policy = (policy or "").strip() or None
+        if policy and policy != "default" and policy not in self.policy_names():
+            raise ServiceError(404, "no_such_policy", f"그런 정책이 없습니다: {policy}. 관리 화면에서 먼저 만드세요", "aops project policy")
         project = self.ensure_project(caller, project_id)
         self.sql.atomic([
             (f"UPDATE {self.sql.table('projects')} SET policy = :pol, updated_at = current_timestamp() WHERE project_id = :p",

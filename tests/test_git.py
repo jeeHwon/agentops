@@ -171,7 +171,8 @@ def test_versions_that_missed_git_go_first_in_order():
 
 def test_no_git_in_the_policy_means_nothing_happens():
     svc = object.__new__(Service)
-    svc.policy = lambda: (1, {"validation_mode": "mandatory"})
+    svc.policy = lambda name=None: (1, {"validation_mode": "mandatory"})
+    svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
     assert svc.sync_git("a", "dev@x.com") is None and svc.git_production("a", "1.0.0", "dev@x.com") is None
 
 

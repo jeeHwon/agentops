@@ -77,7 +77,8 @@ def test_the_server_self_check_reads_the_space_and_applies_the_policy():
     svc = object.__new__(Service)
     space = SimpleNamespace(title="sales", warehouse_id="w", serialized_space=json.dumps(GOOD))
     svc.w = SimpleNamespace(genie=SimpleNamespace(get_space=lambda space_id, include_serialized_space: space))
-    svc.policy = lambda: (1, {"no_code": {"rules": {"examples.count": {"min": 10}}}})
+    svc.policy = lambda name=None: (1, {"no_code": {"rules": {"examples.count": {"min": 10}}}})
+    svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
     report = svc.genie_check(Caller("dev@x.com"), "0" * 32)
     assert report["status"] == "failed" and "examples.count" in report["detail"] and report["tables"] == ["main.shop.orders", "main.shop.customers"]
     with pytest.raises(ServiceError):

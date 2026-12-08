@@ -14,7 +14,8 @@ GATE = {"gate_id": "g1", "agent_id": "a", "version": "1.0.0", "requester": "dev@
 
 def service(policy=None):
     svc = object.__new__(Service)
-    svc.policy = lambda: (1, {**DEFAULT_POLICY, **(policy or {})})
+    svc.policy = lambda name=None: (1, {**DEFAULT_POLICY, **(policy or {})})
+    svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
     return svc
 
 
@@ -177,7 +178,8 @@ def test_the_exception_lists_my_own_waiting_requests_to_approve():
 
     svc.sql = Sql()
     assert [r["gate_id"] for r in svc.gates(Caller("dev@x.com"), to_approve=True)] == ["mine"]
-    svc.policy = lambda: (1, {**DEFAULT_POLICY})
+    svc.policy = lambda name=None: (1, {**DEFAULT_POLICY})
+    svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
     assert svc.gates(Caller("dev@x.com"), to_approve=True) == []
 
 

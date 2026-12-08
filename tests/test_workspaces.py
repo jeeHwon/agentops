@@ -132,7 +132,8 @@ def service(policy=None, w=None):
     svc.config = Config("c.s", "wh-admin")
     svc.sql = Sql()
     svc.w = w or SimpleNamespace(config=SimpleNamespace(host=HOME))
-    svc.policy = lambda: (1, {**DEFAULT_POLICY, **(POLICY if policy is None else policy)})
+    svc.policy = lambda name=None: (1, {**DEFAULT_POLICY, **(POLICY if policy is None else policy)})
+    svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
     svc.events = []
     svc.event = lambda *args: svc.events.append(args)
     svc._event_statement = lambda agent_id, version, kind, actor, detail=None: (f"EVENT {kind}", {"v": version, "d": detail})

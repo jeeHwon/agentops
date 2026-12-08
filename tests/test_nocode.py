@@ -109,7 +109,8 @@ def service(sql=None, genie=None, workspace=None, files=None, permissions=None):
     svc.w = SimpleNamespace(config=SimpleNamespace(host="https://ws.example.com"), genie=genie, workspace=workspace,
                             files=files or Files(), permissions=permissions,
                             current_user=SimpleNamespace(me=lambda: SimpleNamespace(user_name="sp-1")))
-    svc.policy = lambda: (3, dict(DEFAULT_POLICY))
+    svc.policy = lambda name=None: (3, dict(DEFAULT_POLICY))
+    svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
     svc.events = []
     svc.event = lambda *args: svc.events.append(args)
     svc._event_statement = lambda agent_id, version, kind, actor, detail=None: (f"EVENT {kind}", {"v": version, "d": detail})

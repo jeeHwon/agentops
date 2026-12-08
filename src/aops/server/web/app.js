@@ -163,8 +163,8 @@ function evalBadge(status, verdict) {
 }
 // More than one workspace (settings workspaces + roles): names, roles, the default production one.
 // The older form (roles per workspace, dev·target, default_target) is read too.
-const spaces = () => {
-  const pol = state.policy || {};
+const spaces = (from) => {
+  const pol = from || state.policy || {};
   const roleOf = (r) => (r === "target" ? "prod" : r);
   const listed = Object.entries(pol.workspaces || {}).map(([name, w]) => ({ name, ...w, roles: (w.roles || []).map(roleOf) }));
   if (pol.roles) {
@@ -334,7 +334,7 @@ async function render() {
       case "register": show("register", [h("b", {}, "폴더·zip 등록")], body); registerPage(body, params); break;
       case "new": show("new", [h("b", {}, "새 에이전트")], body); newPage(body, params); break;
       case "genie": show("genie", [h("b", {}, "Genie 점검")], body); geniePage(body, params); break;
-      case "policy": show("policy", [h("b", {}, "정책·평가 프롬프트")], body); await policyPage(body); break;
+      case "policy": show("policy", [h("b", {}, "정책·평가 프롬프트")], body); await policyPage(body, params); break;
       case "help": show("help", [h("b", {}, "튜토리얼·가이드")], body); helpPage(body); break;
       case "guide": show("guide", [h("b", {}, "CLI·Genie Code")], body); await guidePage(body); break;
       default: location.hash = "#/agents";
@@ -1759,7 +1759,9 @@ async function projectPage(root, pid) {
     catch (e) { fail(e); }
   } }, archived ? "보관 풀기" : "보관");
   const isAdmin = state.me && (state.me.roles || []).includes("admin");
-  const policy = h("input", { type: "text", value: row.policy || "", placeholder: "정책 이름 (비우면 조직 기본)" });
+  const names = isAdmin ? await get("/admin/policies/names").catch(() => []) : [];
+  const policy = h("select", {}, names.map((n) => h("option", { value: n.name === "default" ? "" : n.name, selected: (row.policy || "default") === n.name },
+    n.name === "default" ? "조직 기본" : n.name)));
   root.replaceChildren(
     pageHead(row.display_name || row.project_id, row.folder_path, [toggle, h("a", { class: "btn primary", href: `#/new?project=${enc(pid)}` }, icon("plus", 15), "이 프로젝트에 에이전트")],
       "aops project show", "folder"),
@@ -1837,11 +1839,22 @@ function geniePage(root, params) {
 
 // ── 정책 (aops admin setup --only policy) ───────────────────────────────────
 
-async function policyPage(root) {
-  const page = await get("/admin/policies");
+async function policyPage(root, params) {
+  const name = (params && params.get("name")) || "default";
+  const [page, names, settings] = await Promise.all([get(`/admin/policies?name=${enc(name)}`), get("/admin/policies/names"),
+    get("/admin/settings").catch(() => ({}))]);
   const current = page.items.find((p) => p.status === "active");
   const isAdmin = state.me && state.me.roles.includes("admin");
   const pol = current ? current.policy : {};
+  const used = (names.find((n) => n.name === name) || {}).projects || [];
+  const newName = h("input", { type: "text", placeholder: "새 정책 이름 (예: strict)", style: "width:200px" });
+  const nameTabs = h("div", { class: "tabs" }, names.map((n) => h("a", { class: n.name === name ? "on" : "", href: `#/policy?name=${enc(n.name)}` },
+      n.name === "default" ? "조직 기본" : n.name, h("span", { class: "n" }, n.policy_version ? `v${n.policy_version}` : "기본값"))),
+    isAdmin ? h("span", { class: "row", style: "margin-left:auto" }, newName, h("button", { class: "btn small", onclick: () => {
+      const v = newName.value.trim();
+      if (!/^[a-z][a-z0-9-]{1,30}[a-z0-9]$/.test(v)) return toast("영문 소문자로 시작하고 영문 소문자·숫자·하이픈 3~32자", "bad");
+      location.hash = `#/policy?name=${enc(v)}`;
+    } }, "새 정책")) : null);
   const pick = { validation_mode: pol.validation_mode, approval_mode: pol.approval_mode };
   const required = h("input", { type: "checkbox", checked: !!pol.approvers_required, disabled: !isAdmin });
   const devApprovers = h("input", { type: "text", value: (pol.dev_approvers || []).join(", "), placeholder: "비움 (운영)", disabled: !isAdmin });
@@ -1855,16 +1868,23 @@ async function policyPage(root) {
   const group = h("input", { type: "text", value: pol.approver_group || "", placeholder: "비우면 요청자가 아닌 누구나", disabled: !isAdmin });
   const save = async () => {
     try {
-      const saved = await post("/admin/policies", { ...pick, approver_group: group.value.trim(), approvers_required: required.checked,
+      const saved = await post("/admin/policies", { name, ...pick, approver_group: group.value.trim(), approvers_required: required.checked,
         dev_approvers: devApprovers.value.split(",").map((x) => x.trim()).filter(Boolean) });
-      toast(`정책 버전 ${saved.policy_version} 적용`, "ok"); render();
+      toast(`${name === "default" ? "조직 기본 정책" : name} v${saved.policy_version} 적용`, "ok");
+      if (!current) location.hash = `#/policy?name=${enc(name)}`; else render();
     } catch (e) { fail(e); }
   };
-  const git = pol.git;
+  const git = settings.git;
+  const label = name === "default" ? "조직 기본 정책" : `정책 ${name}`;
   root.replaceChildren(
-    pageHead("정책·평가 프롬프트", current ? `지금 정책 v${current.policy_version} · ${current.created_by} · ${when(current.created_at)}` : "적용된 정책이 없습니다", [], "aops admin setup --only policy", "sliders"),
-    h("div", { class: "grid two", style: "align-items:start" },
-      h("div", { class: "card pad", "data-tour": "pol-rules" }, h("h2", {}, "평가·승인 규칙"),
+    pageHead("정책·평가 프롬프트", current ? `${label} v${current.policy_version} · ${current.created_by} · ${when(current.created_at)}`
+      : name === "default" ? "조직 기본 정책을 아직 올리지 않았습니다 (aops 기본값을 씀)" : `새 정책 ${name}: 저장하면 만들어집니다`, [], "aops admin setup --only policy", "sliders"),
+    nameTabs,
+    h("div", { class: "note mt-s" }, name === "default" ? "지정하지 않은 프로젝트와 개인용 에이전트가 따릅니다. "
+      : used.length ? `이 정책을 쓰는 프로젝트: ${used.join(", ")}. ` : "아직 이 정책을 지정한 프로젝트가 없습니다. ",
+      "프로젝트에 정책을 지정하는 것은 프로젝트 화면에서 관리자가 합니다. 진행 중인 요청은 시작할 때의 정책 버전을 그대로 씁니다."),
+    h("div", { class: "grid two mt", style: "align-items:start" },
+      h("div", { class: "card pad", "data-tour": "pol-rules" }, h("h2", {}, `평가·승인 규칙 (${label})`),
         h("div", { class: "field" }, h("span", {}, "평가 방식"), segFor("validation_mode", [["mandatory", "필수"], ["optional", "선택"], ["exempt", "면제"]]),
           h("small", {}, "필수: 실패하면 반려 · 선택: 실패해도 승인자에게 · 면제: 평가 없이")),
         h("div", { class: "field" }, h("span", {}, "승인 방식"), segFor("approval_mode", [["required", "사람 승인"], ["optional", "선택"], ["auto", "자동 승인"]]),
@@ -1874,17 +1894,20 @@ async function policyPage(root) {
           h("small", { class: "muted" }, "없으면 셀프 체크·평가 ERROR")),
         h("label", { class: "field" }, h("span", {}, "개발용 예외 승인자 (본인 요청도 승인)"), devApprovers,
           h("small", { class: (pol.dev_approvers || []).length ? "warn-text" : "" }, "혼자 시험할 때만. 승인마다 예외로 기록, 운영에서는 비웁니다")),
-        isAdmin ? h("button", { class: "btn primary", onclick: save }, "새 정책 버전으로 적용")
+        isAdmin ? h("button", { class: "btn primary", onclick: save }, current ? "새 버전으로 적용" : "이 정책 만들기")
           : h("div", { class: "note" }, "관리자만 바꿉니다")),
-      h("div", { class: "card pad" }, h("h2", {}, "그 밖의 설정"),
+      h("div", { class: "card pad" }, h("h2", {}, "설정 (설치 전체, 정책과 따로)"),
         h("dl", { class: "kv" },
-          h("dt", {}, "필요 승인 수"), h("dd", {}, pol.required_approvals ?? 1),
-          h("dt", {}, "보안 등급"), h("dd", {}, (pol.security_levels || []).join(" · ")),
+          h("dt", {}, "Projects 루트"), h("dd", { class: "mono" }, settings.project_root || "/Workspace/aops/projects"),
+          h("dt", {}, "프로젝트 카탈로그"), h("dd", { class: "mono" }, settings.project_catalog || "운영용 카탈로그"),
+          h("dt", {}, "프로젝트 이름 형식"), h("dd", { class: "mono" }, settings.project_name_pattern || "규칙만 (형식 없음)"),
+          h("dt", {}, "보안 등급"), h("dd", {}, (settings.security_levels || []).join(" · ")),
+          h("dt", {}, "스킬의 운영 반영"), h("dd", {}, settings.skill_target === "registry" ? "레지스트리만" : "자동 (UC 스킬, 못 쓰면 레지스트리만)"),
           h("dt", {}, "Git 사본"), h("dd", {}, git ? `${git.provider} · ${git.owner} · 연결 ${git.connection} · ${git.mode} (저장소 ${git.repo_prefix}<agent_id>)` : "꺼짐")),
-        )),
-    workspacesCard(pol),
+        h("div", { class: "muted mt-s" }, "설정은 aops admin setup으로 바꿉니다."))),
+    workspacesCard(settings),
     await reviewPromptsCard(isAdmin),
-    h("div", { class: "card mt", "data-tour": "pol-history" }, h("table", { class: "data" },
+    h("div", { class: "card mt", "data-tour": "pol-history" }, h("h2", { class: "pad" }, `${label}의 버전`), h("table", { class: "data" },
       h("thead", {}, h("tr", {}, ["버전", "상태", "평가", "승인", "승인 그룹", "올린 사람", "시각"].map((t) => h("th", {}, t)))),
       h("tbody", {}, page.items.map((p) => h("tr", {},
         h("td", { class: "mono cell-main" }, `v${p.policy_version}`), h("td", {}, p.status === "active" ? h("span", { class: "badge ok" }, "적용 중") : h("span", { class: "badge plain" }, "이전")),
@@ -1894,20 +1917,25 @@ async function policyPage(root) {
 
 // The workspaces of the policy: who builds where, where production goes (changed with aops admin setup --workspace)
 function workspacesCard(pol) {
-  const listed = Object.entries(pol.workspaces || {});
-  const roles = { dev: "개발", target: "운영" };
-  return h("div", { class: "card pad mt" }, h("h2", { class: "h-ico" }, icon("layers", 16), "워크스페이스"),
+  const { listed, fallback } = spaces(pol);
+  const roles = { dev: "개발", prod: "운영", control: "관리" };
+  const teams = new Set([].concat((pol.roles || {}).dev || []).filter((i) => i && i.team_agents).map((i) => i.workspace));
+  return h("div", { class: "card pad mt" }, h("h2", { class: "h-ico" }, icon("layers", 16), "워크스페이스 (설정)"),
     listed.length ? [
-      h("table", { class: "data" }, h("thead", {}, h("tr", {}, ["이름", "주소", "역할", "운영 데이터 카탈로그", "warehouse"].map((t) => h("th", {}, t)))),
-        h("tbody", {}, listed.map(([name, w]) => h("tr", {},
-          h("td", { class: "cell-main" }, name, name === pol.default_target ? h("span", { class: "tag", style: "margin-left:6px" }, "기본 운영") : null),
-          h("td", { class: "mono" }, w.host), h("td", {}, (w.roles || []).map((r) => roles[r] || r).join(" · ")),
-          h("td", { class: "mono" }, (w.catalogs || []).join(", ") || h("span", { class: "muted" }, "제한 없음")),
-          h("td", { class: "mono" }, w.warehouse_id || "–"))))),
-      h("p", { class: "muted mt-s" }, "사람은 개발 워크스페이스에서 만들고, 운영 자원(운영용 Genie·운영 앱)은 운영 워크스페이스에 aops 서비스 주체가 만듭니다. ",
-        "운영 데이터는 그 워크스페이스의 카탈로그에서만 씁니다. ", pol.workspace_credentials ? `다른 워크스페이스는 시크릿 범위 ${pol.workspace_credentials.secret_scope}의 서비스 주체로 부릅니다.` : "")]
-      : h("p", { class: "muted" }, "aops 서버의 워크스페이스 하나에서 개발과 운영을 합니다. 여럿을 쓰려면 aops admin setup --workspace (docs/workspaces.md)"),
-    h("div", { class: "cmd mt-s" }, "aops admin setup ... --workspace \"project=https://…;roles=dev,target;catalogs=project;warehouse=<ID>\" --default-target project --only policy --apply"));
+      h("table", { class: "data" }, h("thead", {}, h("tr", {}, ["이름", "주소", "역할", "조직용", "운영 데이터 카탈로그", "warehouse"].map((t) => h("th", {}, t)))),
+        h("tbody", {}, listed.map((w) => {
+          const prod = [].concat((pol.roles || {}).prod || []).find((i) => i && i.workspace === w.name) || w;
+          return h("tr", {},
+            h("td", { class: "cell-main" }, w.name, w.name === fallback ? h("span", { class: "tag", style: "margin-left:6px" }, "기본 운영") : null),
+            h("td", { class: "mono" }, w.host), h("td", {}, w.roles.map((r) => roles[r] || r).join(" · ")),
+            h("td", {}, w.roles.includes("dev") ? (teams.has(w.name) ? "켜짐" : "꺼짐") : "–"),
+            h("td", { class: "mono" }, (prod.catalogs || []).join(", ") || h("span", { class: "muted" }, "제한 없음")),
+            h("td", { class: "mono" }, prod.warehouse || prod.warehouse_id || "–"));
+        }))),
+      h("p", { class: "muted mt-s" }, "관리 워크스페이스는 aops 서버가 있는 곳입니다. 사람은 개발 워크스페이스에서 만들고(조직용은 '조직용'이 켜진 곳), ",
+        "운영 자원은 운영 워크스페이스에 aops 서비스 주체가 만듭니다. ", pol.workspace_credentials ? `다른 워크스페이스는 시크릿 범위 ${pol.workspace_credentials.secret_scope}의 서비스 주체로 부릅니다.` : "")]
+      : h("p", { class: "muted" }, "aops 서버의 워크스페이스 하나에서 관리·개발·운영을 합니다. 나누려면 aops admin setup --workspace (docs/workspaces.md)"),
+    h("div", { class: "cmd mt-s" }, "aops admin setup ... --workspace \"dev1=https://…;roles=dev;team_agents\" --workspace \"prod=https://…;roles=prod;catalogs=prod;warehouse=<ID>\" --only policy --apply"));
 }
 
 const PROMPT_KIND = [["common", "공통"], ["skill", "스킬 기반"], ["code", "코드 기반"], ["no_code", "노코드"]];
@@ -2374,7 +2402,9 @@ function helpPage(root) {
 async function start() {
   try {
     [state.version, state.me] = await Promise.all([get("/meta/version").catch(() => null), get("/meta/me")]);
-    state.policy = await get("/admin/policies/current").then((p) => p.policy).catch(() => null);
+    const [rules, settings] = await Promise.all([get("/admin/policies/current").then((p) => p.policy).catch(() => null),
+      get("/admin/settings").catch(() => null)]);
+    state.policy = rules || settings ? { ...(rules || {}), ...(settings || {}) } : null;  // the default policy and the settings
   } catch (error) {
     document.getElementById("app").replaceChildren(h("div", { class: "page" }, h("div", { class: "card pad" },
       h("div", { class: "empty" }, h("b", {}, "aops 서버에 연결하지 못했습니다"), error.title || String(error), error.detail ? h("div", { class: "mt" }, error.detail) : null))));

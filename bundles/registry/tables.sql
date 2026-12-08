@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.policies (
   created_at TIMESTAMP NOT NULL COMMENT '정책을 올린 시각 (UTC)',
   CONSTRAINT policies_pk PRIMARY KEY (policy_version)
 )
-COMMENT '관리자 정책(배포 형식). aops admin policy가 새 버전을 추가하고, aops 서버·validate·배포 Job이 active 정책을 읽는다'
+COMMENT '정책과 설정. 정책은 이름마다(default·관리자가 만든 이름) 버전이 쌓이고 프로젝트에 지정한다. _settings 행은 설치 전체의 설정. 버전 번호는 모든 이름에 걸쳐 하나씩 는다'
 TBLPROPERTIES ('delta.feature.catalogManaged' = 'supported');
 
 CREATE TABLE IF NOT EXISTS __SCHEMA__.review_prompts (
@@ -265,6 +265,7 @@ ALTER TABLE __SCHEMA__.agent_versions ADD COLUMNS (note STRING COMMENT '등록 �
 -- 워크스페이스가 여럿일 때 (정책 workspaces): 개발용·운영용이 있는 곳. 비어 있으면 aops 서버의 워크스페이스
 ALTER TABLE __SCHEMA__.genie_agents ADD COLUMNS (dev_workspace STRING COMMENT '개발용 Genie·에이전트 폴더가 있는 워크스페이스 (정책의 이름, 비면 서버의 것)', prod_workspace STRING COMMENT '운영용 Genie가 있는 워크스페이스 (정책의 이름, 비면 서버의 것)');
 ALTER TABLE __SCHEMA__.agent_production ADD COLUMNS (workspace STRING COMMENT '운영 대상이 있는 워크스페이스 (정책의 이름, 비면 서버의 것. 스킬은 UC Skill이라 없음)');
+ALTER TABLE __SCHEMA__.policies ADD COLUMNS (name STRING COMMENT '정책 이름. default(조직 기본) | 관리자가 만든 이름 | _settings(설치 전체의 설정). 비면 default');
 ALTER TABLE __SCHEMA__.agents ADD COLUMNS (project_id STRING COMMENT '속한 프로젝트 (조직용). 개인용은 비움', scope STRING COMMENT 'personal(개인용) | team(조직용). 만들 때 정하고 바꾸지 않는다. 비면 프로젝트가 생기기 전의 에이전트', collaborators ARRAY<STRING> COMMENT '협업자: 등록·평가·개발 배포·배포 요청·보관 요청을 할 수 있는 사람 (담당자는 늘 포함)');
 
 -- 허용 값 (CHECK). 테이블을 만든 뒤 붙인다 (CREATE TABLE 안에는 쓸 수 없다)

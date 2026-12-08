@@ -125,10 +125,10 @@ def cmd_admin(args: argparse.Namespace) -> int:
             print("  ok")
 
     current = _active_policy(sql) if ("policy" in steps or "grants" in steps) else None
-    git = (json.loads(current["body"]) if current else {}).get("git")
-    scope = ((json.loads(current["body"]) if current else {}).get("workspace_credentials") or {}).get("secret_scope")
+    git = (current or {}).get("body", {}).get("git")
+    scope = ((current or {}).get("body", {}).get("workspace_credentials") or {}).get("secret_scope")
     if "policy" in steps:
-        body = policy_body(args, json.loads(current["body"]) if current else None)
+        body = policy_body(args, current["body"] if current else None)
         git = body.get("git")
         scope = (body.get("workspace_credentials") or {}).get("secret_scope")
         for name, entry in (body.get("workspaces") or {}).items():
@@ -136,18 +136,22 @@ def cmd_admin(args: argparse.Namespace) -> int:
                   + (f", 운영 데이터 카탈로그 {', '.join(entry['catalogs'])}" if entry.get("catalogs") else ""))
         if body.get("workspaces"):
             print("  그 워크스페이스마다 관리자 프로필로: aops admin setup --for-workspace <이름> --service-principal <aops 서비스 주체> ... --apply")
-        print(f"\n[policy] 정책: {json.dumps(body, ensure_ascii=False)}")
+        settings, rules = split_policy(body)
+        print(f"\n[policy] 설정: {json.dumps(settings, ensure_ascii=False)}")
+        print(f"  조직 기본 정책: {json.dumps(rules, ensure_ascii=False)}")
         if git and not (args.git_connection or args.no_git):
             print("  git: 지금 정책의 설정을 그대로 둡니다 (바꾸려면 --git-connection·--git-owner, 끄려면 --no-git)")
         if args.apply:
-            if current and json.loads(current["body"]) == body:
-                print(f"  같은 정책이 이미 적용돼 있습니다 (버전 {current['policy_version']})")
-            else:
-                version = (int(current["policy_version"]) if current else 0) + 1
-                sql.run(f"UPDATE {sql.table('policies')} SET status = 'retired' WHERE status = 'active'")
-                sql.run(f"INSERT INTO {sql.table('policies')} VALUES (:v, 'active', parse_json(:b), :by, current_timestamp())",
-                        {"v": version, "b": body, "by": me})
-                print(f"  정책 버전 {version} 적용")
+            for name, part in (("_settings", settings), ("default", rules)):
+                if current and current["parts"].get(name) == part:
+                    print(f"  {'설정' if name == '_settings' else '조직 기본 정책'}: 그대로 (바뀐 것 없음)")
+                    continue
+                version = _next_version(sql)
+                sql.run(f"UPDATE {sql.table('policies')} SET status = 'retired' WHERE status = 'active' AND coalesce(name, 'default') = :n",
+                        {"n": name})
+                sql.run(f"INSERT INTO {sql.table('policies')} (policy_version, status, body, created_by, created_at, name) "
+                        "VALUES (:v, 'active', parse_json(:b), :by, current_timestamp(), :n)", {"v": version, "b": part, "by": me, "n": name})
+                print(f"  {'설정' if name == '_settings' else '조직 기본 정책'} 버전 {version} 적용")
 
     wheel_path = None
     if "dist" in steps or "app" in steps:
@@ -346,7 +350,9 @@ def policy_body(args: argparse.Namespace, current: dict[str, Any] | None) -> dic
     body: dict[str, Any] = {
         "validation_mode": args.validation_mode, "approval_mode": args.approval_mode, "approval_channel": "console",
         "approver_group": args.approver_group, "required_approvals": 1, "security_levels": ["general", "important", "secret"]}
-    for key in ("approvers_required", "dev_approvers", "review", "evaluate", "no_code"):  # set on the console: kept
+    from .dbx.service import POLICY_KEYS
+
+    for key in sorted(POLICY_KEYS - set(body)):  # set on the console: kept
         if key in (current or {}):
             body[key] = current[key]
     if getattr(args, "dev_approver", None) is not None:
@@ -488,12 +494,41 @@ def setup_other_workspace(args: argparse.Namespace) -> int:
     return 0
 
 
+def split_policy(body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(settings, default policy rules) of one body: settings are the install's, rules may differ by project."""
+    from .dbx.service import SETTINGS_KEYS
+
+    return ({k: v for k, v in body.items() if k in SETTINGS_KEYS}, {k: v for k, v in body.items() if k not in SETTINGS_KEYS})
+
+
 def _active_policy(sql: Any) -> dict[str, Any] | None:
+    """The active settings and default policy, as one body (and each part as written). None before the tables exist.
+    A registry from before the policy names keeps both in one row; it is read as both parts."""
     try:
-        return sql.one(f"SELECT policy_version, body FROM {sql.table('policies')} WHERE status = 'active' "
-                       "ORDER BY policy_version DESC LIMIT 1")
-    except Exception:  # no registry tables yet (first setup)
+        rows = sql.run(f"SELECT policy_version, body, name FROM {sql.table('policies')} WHERE status = 'active'")
+    except Exception as error:
+        if "name" not in str(error).lower():
+            return None  # no registry tables yet (first setup)
+        try:
+            rows = sql.run(f"SELECT policy_version, body FROM {sql.table('policies')} WHERE status = 'active' "
+                           "ORDER BY policy_version DESC LIMIT 1")
+        except Exception:
+            return None
+    parts: dict[str, dict[str, Any]] = {}
+    for row in sorted(rows, key=lambda r: int(r["policy_version"])):
+        body = row["body"] if isinstance(row["body"], dict) else json.loads(row["body"])
+        parts[row.get("name") or "default"] = body
+    if not parts:
         return None
+    legacy = parts.get("default") or {}
+    if "_settings" not in parts:  # one row of old: its settings are the settings
+        parts["_settings"], parts["default"] = split_policy(legacy)
+    return {"body": {**parts.get("default", {}), **parts["_settings"]}, "parts": parts}
+
+
+def _next_version(sql: Any) -> int:
+    row = sql.one(f"SELECT max(policy_version) AS v FROM {sql.table('policies')}")
+    return int((row or {}).get("v") or 0) + 1
 
 
 def _deploy_app(w: Any, args: argparse.Namespace, wheel_path: str | None, me: str) -> Any:

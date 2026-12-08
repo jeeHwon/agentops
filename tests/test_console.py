@@ -65,6 +65,8 @@ class PolicySql:
                  '"git": {"connection": "c", "owner": "o"}}', "created_by": "admin@x.com", "created_at": "2026-11-13T00:00:00Z"}]
 
     def one(self, statement, params=None):
+        if (params or {}).get("n") == "_settings":
+            return None  # a registry from before: one policy row with the settings in it
         return {"policy_version": 3, "body": '{"validation_mode": "mandatory", "approval_mode": "auto", "git": {"connection": "c", "owner": "o"}}'}
 
     def atomic(self, statements):
@@ -85,17 +87,19 @@ def test_only_workspace_admins_change_the_policy():
     with pytest.raises(ServiceError):
         svc.set_policy(Caller("admin@x.com", groups=["admins"]), {"approval_mode": "sometimes"})
     svc.set_policy(Caller("admin@x.com", groups=["admins"]), {"approval_mode": "required"})
-    (retire, insert), = svc.sql.written
+    (settings, retire, insert), = svc.sql.written
     assert "status = 'retired'" in retire[0]
     body = insert[1]["b"]
-    assert insert[1]["v"] == 4 and body["approval_mode"] == "required"
-    assert body["git"] == {"connection": "c", "owner": "o"}  # what the console does not show stays
+    assert insert[1]["v"] == 5 and insert[1]["n"] == "default" and body["approval_mode"] == "required"
+    # a registry from before kept its settings (Git) in the one policy: they move to their own row, the policy has none
+    assert settings[1]["n"] == "_settings" and settings[1]["b"] == {"git": {"connection": "c", "owner": "o"}} and "git" not in body
 
 
 def test_me_tells_the_roles_the_screens_use():
     svc = policy_service()
     assert svc.me(Caller("a@x.com", groups=["admins"]))["roles"] == ["developer", "approver", "admin"]
-    svc.policy = lambda: (1, {"approver_group": "approvers"})
+    svc.policy = lambda name=None: (1, {"approver_group": "approvers"})
+    svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
     assert svc.me(Caller("d@x.com", groups=["users"]))["roles"] == ["developer"]
     assert svc.me(Caller("p@x.com", groups=["approvers"]))["roles"] == ["developer", "approver"]
 

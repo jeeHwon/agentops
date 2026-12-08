@@ -158,7 +158,8 @@ def gate_service(files, kind="skill"):
     svc.config = Config("c.s", "wh")
     svc.sql = Sql()
     svc.w = SimpleNamespace(files=SimpleNamespace(download=lambda path: SimpleNamespace(contents=io.BytesIO(data))))
-    svc.policy = lambda: (1, dict(DEFAULT_POLICY))
+    svc.policy = lambda name=None: (1, dict(DEFAULT_POLICY))
+    svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
     svc.agent = lambda a: {"agent_id": a, "build_type": kind, "owner": "dev@x.com", "owner_group": None, "spec": None}
     svc.version = lambda a, v: {"version": "1.0.0", "source_sha256": sha, "artifact_path": "/Volumes/c/s/a/1.0.0.zip"}
     run = {"validation_run_id": "r1", "agent_id": "a", "version": "1.0.0", "source_sha256": sha, "started_by": "dev@x.com",

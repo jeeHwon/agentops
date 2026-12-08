@@ -68,7 +68,8 @@ def service(policy=None, rows=None, folders=()):
     svc = object.__new__(Service)
     svc.config = SimpleNamespace(catalog="c", schema="s", registry="c.s")
     svc.sql = Sql(rows)
-    svc.policy = lambda: (1, dict(policy or {}))
+    svc.policy = lambda name=None: (1, dict(policy or {}))
+    svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
     spaces = Workspaces.from_policy(policy, HOME)
     svc.workspaces = lambda: spaces
     svc.w = SimpleNamespace(config=SimpleNamespace(host=HOME))
