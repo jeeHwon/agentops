@@ -243,10 +243,29 @@ COMMENT '모델별 단가 이력. 추정 비용(trace 토큰 × 단가)에 쓴�
 TBLPROPERTIES ('delta.feature.catalogManaged' = 'supported');
 
 -- 나중에 더한 칸: 이전에 만든 테이블에 붙인다. 이미 있으면 aops admin setup이 건너뛴다 (FIELD_ALREADY_EXISTS)
+CREATE TABLE IF NOT EXISTS __SCHEMA__.projects (
+  project_id STRING NOT NULL COMMENT '프로젝트 ID. 처음 프로젝트로 잡힐 때의 폴더 이름(규칙에 안 맞으면 바꾼 키). 바뀌지 않는다',
+  display_name STRING COMMENT '화면에 보이는 이름 (한글 가능). 폴더 이름을 바꾸면 따라 바뀐다',
+  folder_path STRING NOT NULL COMMENT '프로젝트 폴더 <루트>/<폴더 이름>',
+  folder_object_id BIGINT COMMENT '폴더의 워크스페이스 객체 ID. 이름이 바뀌어도 같은 프로젝트임을 알아본다',
+  workspace STRING COMMENT '폴더가 있는 워크스페이스 (설정의 이름, 비면 서버의 것)',
+  schema_full_name STRING NOT NULL COMMENT '프로젝트 스키마 <프로젝트 카탈로그>.<ID의 -를 _로>',
+  policy STRING COMMENT '지정된 정책 이름 (비면 조직 기본 정책). 관리자만 바꾼다',
+  origin STRING NOT NULL COMMENT '만든 길. aops(aops 화면) | folder(조직이 폴더를 직접 만듦)',
+  status STRING NOT NULL COMMENT 'active | archived(보관: 새 에이전트·배포 요청을 막음)',
+  created_by STRING NOT NULL COMMENT '만든 사람 (폴더를 직접 만들었으면 처음 쓴 사람)',
+  created_at TIMESTAMP NOT NULL COMMENT '레지스트리에 잡힌 시각 (UTC)',
+  updated_at TIMESTAMP NOT NULL COMMENT '마지막으로 바뀐 시각 (UTC)',
+  CONSTRAINT projects_pk PRIMARY KEY (project_id)
+)
+COMMENT '프로젝트: 조직용 에이전트를 묶는 가장 위 단위. 폴더 하나와 UC 스키마 하나'
+TBLPROPERTIES ('delta.feature.catalogManaged' = 'supported');
+
 ALTER TABLE __SCHEMA__.agent_versions ADD COLUMNS (note STRING COMMENT '등록 사유 (선택, 등록할 때 적음). Git 커밋 메시지의 제목에도 들어간다');
 -- 워크스페이스가 여럿일 때 (정책 workspaces): 개발용·운영용이 있는 곳. 비어 있으면 aops 서버의 워크스페이스
 ALTER TABLE __SCHEMA__.genie_agents ADD COLUMNS (dev_workspace STRING COMMENT '개발용 Genie·에이전트 폴더가 있는 워크스페이스 (정책의 이름, 비면 서버의 것)', prod_workspace STRING COMMENT '운영용 Genie가 있는 워크스페이스 (정책의 이름, 비면 서버의 것)');
 ALTER TABLE __SCHEMA__.agent_production ADD COLUMNS (workspace STRING COMMENT '운영 대상이 있는 워크스페이스 (정책의 이름, 비면 서버의 것. 스킬은 UC Skill이라 없음)');
+ALTER TABLE __SCHEMA__.agents ADD COLUMNS (project_id STRING COMMENT '속한 프로젝트 (조직용). 개인용은 비움', scope STRING COMMENT 'personal(개인용) | team(조직용). 만들 때 정하고 바꾸지 않는다. 비면 프로젝트가 생기기 전의 에이전트', collaborators ARRAY<STRING> COMMENT '협업자: 등록·평가·개발 배포·배포 요청·보관 요청을 할 수 있는 사람 (담당자는 늘 포함)');
 
 -- 허용 값 (CHECK). 테이블을 만든 뒤 붙인다 (CREATE TABLE 안에는 쓸 수 없다)
 ALTER TABLE __SCHEMA__.policies DROP CONSTRAINT IF EXISTS policies_status;
@@ -287,8 +306,14 @@ ALTER TABLE __SCHEMA__.deployments DROP CONSTRAINT IF EXISTS deployments_environ
 ALTER TABLE __SCHEMA__.deployments ADD CONSTRAINT deployments_environment CHECK (environment IN ('dev', 'production'));
 ALTER TABLE __SCHEMA__.deployments DROP CONSTRAINT IF EXISTS deployments_status;
 ALTER TABLE __SCHEMA__.deployments ADD CONSTRAINT deployments_status CHECK (status IN ('running', 'succeeded', 'failed'));
+ALTER TABLE __SCHEMA__.projects DROP CONSTRAINT IF EXISTS projects_status;
+ALTER TABLE __SCHEMA__.projects ADD CONSTRAINT projects_status CHECK (status IN ('active', 'archived'));
+ALTER TABLE __SCHEMA__.projects DROP CONSTRAINT IF EXISTS projects_origin;
+ALTER TABLE __SCHEMA__.projects ADD CONSTRAINT projects_origin CHECK (origin IN ('aops', 'folder'));
+ALTER TABLE __SCHEMA__.agents DROP CONSTRAINT IF EXISTS agents_scope;
+ALTER TABLE __SCHEMA__.agents ADD CONSTRAINT agents_scope CHECK (scope IS NULL OR scope IN ('personal', 'team'));
 ALTER TABLE __SCHEMA__.agent_events DROP CONSTRAINT IF EXISTS agent_events_type;
-ALTER TABLE __SCHEMA__.agent_events ADD CONSTRAINT agent_events_type CHECK (event_type IN ('create', 'register', 'validate', 'evaluate', 'gate_requested', 'gate_approved', 'gate_rejected', 'gate_canceled', 'deploy', 'rollback', 'promote', 'load', 'git'));
+ALTER TABLE __SCHEMA__.agent_events ADD CONSTRAINT agent_events_type CHECK (event_type IN ('create', 'register', 'validate', 'evaluate', 'gate_requested', 'gate_approved', 'gate_rejected', 'gate_canceled', 'deploy', 'rollback', 'promote', 'load', 'git', 'archive', 'unarchive', 'collaborators', 'project_create', 'project_archive', 'project_unarchive', 'participants', 'policy_assign', 'dev_deploy'));
 ALTER TABLE __SCHEMA__.agent_version_git DROP CONSTRAINT IF EXISTS agent_version_git_status;
 ALTER TABLE __SCHEMA__.agent_version_git ADD CONSTRAINT agent_version_git_status CHECK (status IN ('synced', 'failed', 'skipped'));
 

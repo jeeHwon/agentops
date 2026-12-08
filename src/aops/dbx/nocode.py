@@ -24,7 +24,7 @@ from typing import Any
 
 from .. import package
 from . import genie_rules
-from .base import AGENT_ID, CRITICALITY, SENSITIVITY, VERSION_COLUMNS, Caller, ServiceError, clean_note, gate_open_error, now_id
+from .base import AGENT_COLUMNS, AGENT_ID, CRITICALITY, SENSITIVITY, VERSION_COLUMNS, Caller, ServiceError, clean_note, gate_open_error, now_id
 
 ROOT = "/Workspace/aops/no-code"  # admin setup makes it and gives the aops service principal CAN MANAGE
 PRODUCTION = "_production"  # production spaces: <root>/_production/<agent_id> (an agent id never starts with "_")
@@ -247,10 +247,11 @@ class NoCodeMixin:
                             "배포 요청 전에 [점검]으로 확인하세요")
         try:
             self.sql.atomic([
-                (f"INSERT INTO {self.sql.table('agents')} VALUES (:id, :name, :desc, 'no_code', :owner, :group, :crit, :sens, :sec, "
-                 "'registered', parse_json(:spec), :by, current_timestamp(), current_timestamp())",
+                (f"INSERT INTO {self.sql.table('agents')} {AGENT_COLUMNS} VALUES (:id, :name, :desc, 'no_code', :owner, :group, :crit, :sens, :sec, "
+                 "'registered', parse_json(:spec), :by, current_timestamp(), current_timestamp(), :project, :scope, from_json(:collab, 'array<string>'))",
                  {"id": agent_id, "name": spec["name"], "desc": description, "owner": caller.email, "group": spec["owner_group"] or None,
-                  "crit": crit, "sens": sens, "sec": spec["security_level"], "spec": spec, "by": caller.email}),
+                  "crit": crit, "sens": sens, "sec": spec["security_level"], "spec": spec, "by": caller.email,
+                  **self.agent_placement(spec, caller)}),
                 self._genie_row(agent_id, space_id, folder, spec["consumer_group"] or None, warehouse, ws),
                 self._event_statement(agent_id, None, "create", caller.email,
                                       {"folder": folder, "dev_space_id": space_id, "genie_mode": mode, "source_space_id": source or None,

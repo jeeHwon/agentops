@@ -27,11 +27,12 @@ from .. import validate
 from ..validate import FORBIDDEN_FILES, SECRET_PATTERNS, SKILL_NAME, find_secrets, skill_folders  # noqa: F401 (re-exported)
 from ..hashing import skills_sha256
 from . import code, gate_eval, genie_rules, nocode, review
-from .base import AGENT_ID, CRITICALITY, SENSITIVITY, VERSION_COLUMNS, Caller, ServiceError, clean_note, gate_open_error, now_id
+from .base import AGENT_COLUMNS, AGENT_ID, CRITICALITY, SENSITIVITY, VERSION_COLUMNS, Caller, ServiceError, clean_note, gate_open_error, now_id
 from .progress import Progress
 from .git import GitHub, GitSettings, commit_message, proxy_transport
 from .browse import BrowseMixin
 from .clients import WorkspacesMixin
+from .projects import ProjectsMixin
 from .nocode import NoCodeMixin
 from .userspace import UserSpaceMixin
 from .sql import Sql, loads
@@ -98,7 +99,7 @@ class Config:
         return self.registry.split(".")[1]
 
 
-class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
+class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, WorkspacesMixin):
     def __init__(self, config: Config, workspace: Any = None):
         from databricks.sdk import WorkspaceClient
 
@@ -471,9 +472,10 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
         statements: list[tuple[str, dict[str, Any]]] = []
         if not agent:
             statements.append((
-                f"INSERT INTO {self.sql.table('agents')} VALUES (:id, :name, :desc, :type, :owner, :group, :crit, :sens, :sec, "
-                "'registered', parse_json(:spec), :by, current_timestamp(), current_timestamp())",
-                {**fields, "id": agent_id, "type": build_type, "owner": spec.get("owner") or caller.email, "by": caller.email}))
+                f"INSERT INTO {self.sql.table('agents')} {AGENT_COLUMNS} VALUES (:id, :name, :desc, :type, :owner, :group, :crit, :sens, :sec, "
+                "'registered', parse_json(:spec), :by, current_timestamp(), current_timestamp(), :project, :scope, from_json(:collab, 'array<string>'))",
+                {**fields, "id": agent_id, "type": build_type, "owner": spec.get("owner") or caller.email, "by": caller.email,
+                 **self.agent_placement(spec, caller)}))
         else:
             # The owner changes only when the SPEC names one; an empty owner keeps the current owner.
             statements.append((
