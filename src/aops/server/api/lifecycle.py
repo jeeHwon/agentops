@@ -104,7 +104,10 @@ class ReleaseGate(BaseModel):
     decision_reason: str | None = Field(None, description="반려 사유 등")
     validation_run_id: str | None = Field(None, description="근거 검사 실행")
     approvers: list[str] = Field(default_factory=list, examples=[["lead@example.com"]],
-                                 description="지정 승인자 (요청 때 SPEC.md approvers). 있으면 이 사람·그룹만 승인하고 자동 승인하지 않는다")
+                                 description="지정 승인자 (요청 때 레지스트리의 값). 그룹을 정하지 않은 자리를 맡고, 그룹 자리나 자동이어도 그중 1명의 승인을 더 받는다")
+    plan: dict | None = Field(None, examples=[{"rule": 0, "auto": False, "why": "정책 규칙 1: ai-leads 1명 + 지정 승인자 lead@example.com 중 1명",
+                                               "slots": [{"id": "rule1", "group": "ai-leads", "count": 1}, {"id": "named", "named": True, "count": 1}]}],
+                              description="필요한 승인: 요청 때 정책의 승인 규칙·지정 승인자로 정한 자리들 (rule·auto·why·slots)")
     reason: str | None = Field(None, description="요청 사유")
     review_verdict: Literal["pass", "warn", "fail"] | None = Field(None, description="근거 평가의 내용 검토 판정 (목록)")
     target_workspace: str | None = Field(None, examples=["project"],

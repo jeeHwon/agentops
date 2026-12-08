@@ -83,7 +83,7 @@ def test_optional_approval_follows_the_spec():
     personal = gate_service(GATE, spec={"service_criticality": "low", "data_sensitivity": "personal"})
     assert personal._auto_approval(GATE)[0] is False
     assert gate_service(GATE)._auto_approval({**GATE, "approval_mode": "auto"}) == (True, "정책의 자동 승인")
-    assert gate_service(GATE)._auto_approval({**GATE, "approval_mode": "required"}) == (False, None)
+    assert gate_service(GATE)._auto_approval({**GATE, "approval_mode": "required"}) == (False, "승인 1명")
 
 
 def test_requester_cannot_reject_and_is_told_to_cancel():

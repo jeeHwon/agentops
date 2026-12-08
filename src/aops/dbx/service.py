@@ -22,7 +22,7 @@ import zipfile
 from dataclasses import dataclass
 from typing import Any
 
-from .. import package
+from .. import approval, package
 from .. import validate
 from ..validate import FORBIDDEN_FILES, SECRET_PATTERNS, SKILL_NAME, find_secrets, skill_folders  # noqa: F401 (re-exported)
 from ..hashing import skills_sha256
@@ -1167,16 +1167,19 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         self.registry_ready()  # with workspaces the deploy writes where production is (a skill too: none)
         production = self.production(agent_id)
         upgrade = upgrade_type(production["current_version"] if production else None, target["version"])
+        plan = approval.plan(policy, {**(loads(target.get("spec")) or {}), **{k: v for k, v in (loads(agent.get("spec")) or {}).items()
+                                                                              if k in ("owner", "approvers")}}, approvers)
         gate_id = now_id()
         self.sql.run(
             f"INSERT INTO {self.sql.table('release_gates')} VALUES (:g, :a, :v, :by, :why, current_timestamp(), :up, :p, :vm, NULL, "
             ":am, :ch, :n, NULL, NULL, 'validating', NULL, NULL, current_timestamp())",
             {"g": gate_id, "a": agent_id, "v": target["version"], "by": caller.email, "why": reason, "up": upgrade,
-             "p": policy_version, "vm": policy["validation_mode"], "am": policy["approval_mode"],
-             "ch": policy["approval_channel"], "n": int(policy["required_approvals"])},
+             "p": policy_version, "vm": policy["validation_mode"], "am": "auto" if plan["auto"] else policy["approval_mode"],
+             "ch": policy["approval_channel"], "n": approval.seats(plan["slots"])},
         )
         self.event(agent_id, target["version"], "gate_requested", caller.email,
-                   {"gate_id": gate_id, "upgrade_type": upgrade, "approvers": approvers, **self.target_detail(place)})
+                   {"gate_id": gate_id, "upgrade_type": upgrade, "approvers": approvers, "plan": plan, "policy": policy.get("name"),
+                    **self.target_detail(place)})
 
         passed = self._passed_evaluation(agent_id, target["version"], policy_version)
         if policy["validation_mode"] == "exempt" or passed:
@@ -1239,21 +1242,19 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
     def _after_gate(self, gate_id: str, run_id: str | None, failed: str | None = None) -> None:
         gate = self.gate(gate_id)
         flagged = None if failed else self._flagged(run_id)
-        named = gate.get("approvers") or []
-        # a failed check, a review or quality finding, or named approvers: a person decides
+        plan = self.gate_plan(gate)
+        # a failed check or a review or quality finding: a person decides; otherwise the plan (rules, named approvers)
         if failed or flagged:
             approve, why = False, failed or flagged
-        elif named:
-            approve, why = False, f"지정 승인자 승인 필요: {', '.join(named)} (리포트를 보고 승인)"
         else:
-            approve, why = self._auto_approval(gate)
+            approve, why = plan["auto"], plan["why"]
         moved = self.sql.update(f"UPDATE {self.sql.table('release_gates')} SET decision = 'pending_approval', validation_run_id = :r, "
                                 "decision_reason = :why, updated_at = current_timestamp() WHERE gate_id = :g AND decision = 'validating'",
                                 {"g": gate_id, "r": run_id, "why": None if approve else why})
         if not moved or not approve:
             return
-        self.sql.run(f"INSERT INTO {self.sql.table('approvals')} VALUES (:id, :g, 'policy:auto', 'approve', :c, "
-                     "'policy', current_timestamp())", {"id": now_id(), "g": gate_id, "c": why})
+        self.sql.run(f"INSERT INTO {self.sql.table('approvals')} (approval_id, gate_id, approver, decision, comment, channel, decided_at, slot) VALUES (:id, :g, 'policy:auto', 'approve', :c, "
+                     "'policy', current_timestamp(), NULL)", {"id": now_id(), "g": gate_id, "c": why})
         self._approved(gate, "policy:auto")
 
     def _flagged(self, run_id: str | None) -> str | None:
@@ -1274,20 +1275,38 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         return "승인자 판단 필요: " + ", ".join(parts) + " (리포트 확인)" if parts else None
 
     def _auto_approval(self, gate: dict[str, Any]) -> tuple[bool, str | None]:
-        """Whether the policy approves this request by itself, and why (or why a person has to)."""
-        if gate["approval_mode"] == "auto":
-            return True, "정책의 자동 승인"
-        if gate["approval_mode"] != "optional":
-            return False, None
-        # A no-code request has no version row yet: the agent's SPEC from its last deploy (or creation) decides
-        row = self.version(gate["agent_id"], gate["version"]) or self.agent(gate["agent_id"]) or {}
-        spec = loads(row.get("spec")) or {}
-        crit = pick(spec.get("service_criticality"), CRITICALITY, "medium")
-        sens = pick(spec.get("data_sensitivity"), SENSITIVITY, "internal")
-        values = f"중요도 {crit}, 민감도 {sens}"
-        if crit == "low" and sens in ("public", "internal"):
-            return True, f"정책의 자동 승인 (approval optional: {values})"
-        return False, f"승인자 필요 (approval optional: {values}. 자동 승인은 중요도 low이고 민감도 public·internal일 때)"
+        """Whether the request needs no person, and why (from its approval plan)."""
+        plan = self.gate_plan(gate)
+        return plan["auto"], plan["why"] if plan["auto"] or plan["slots"] else None
+
+    def gate_plan(self, gate: dict[str, Any]) -> dict[str, Any]:
+        """Who must approve this request: the plan made when it was requested, or (a request from before plans)
+        the policy's defaults then. A request whose plan needs nobody but that waits for a person (a finding) takes
+        one approver of the policy's group (or anyone allowed)."""
+        record = self.gate_record(gate["gate_id"]) if "plan" not in gate else {"plan": gate["plan"]}
+        plan = record.get("plan")
+        if not plan:
+            policy = self.policy_at(gate.get("policy_version"))
+            row = self.version(gate["agent_id"], gate["version"]) or self.agent(gate["agent_id"]) or {}
+            plan = approval.plan({**policy, "approval_mode": gate.get("approval_mode") or policy.get("approval_mode"),
+                                  "required_approvals": gate.get("required_approvals") or 1, "approval_rules": []},
+                                 loads(row.get("spec")) or {}, gate.get("approvers") or [])
+        if not plan["slots"] and gate.get("decision") == "pending_approval":
+            group = (self.policy_at(gate.get("policy_version")).get("approver_group") or "").strip() or None
+            plan = {**plan, "slots": [{"id": "open", "open": True, "group": group, "count": 1}]}
+        return plan
+
+    def filled_seats(self, gate_id: str) -> dict[str, int]:
+        """Approvals so far, per slot (an approval from before slots fills the open one)."""
+        try:
+            rows = self.sql.run(f"SELECT coalesce(slot, 'open') AS slot, count(DISTINCT approver) AS n FROM {self.sql.table('approvals')} "
+                                "WHERE gate_id = :g AND decision = 'approve' AND approver <> 'policy:auto' GROUP BY 1", {"g": gate_id})
+        except Exception as error:
+            if "slot" not in str(error).lower():
+                raise
+            rows = self.sql.run(f"SELECT 'open' AS slot, count(DISTINCT approver) AS n FROM {self.sql.table('approvals')} "
+                                "WHERE gate_id = :g AND decision = 'approve'", {"g": gate_id})
+        return {r["slot"]: int(r["n"]) for r in rows}
 
     def gates(self, caller: Caller, decision: str | None = None, mine: bool = False, to_approve: bool = False,
               agent_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
@@ -1316,7 +1335,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
             f"LEFT JOIN {self.sql.table('deployments')} d ON d.deployment_id = g.deployment_id {where} "
             f"ORDER BY g.requested_at DESC LIMIT {int(limit)}", params)
         if rows:  # each request's named approvers (from its gate_requested record)
-            named = self.sql.run(f"SELECT detail:gate_id::string AS gate_id, to_json(detail:approvers) AS approvers, "
+            named = self.sql.run(f"SELECT detail:gate_id::string AS gate_id, to_json(detail:approvers) AS approvers, to_json(detail:plan) AS plan, "
                                  f"detail:target_workspace::string AS target_workspace FROM {self.sql.table('agent_events')} "
                                  "WHERE event_type = 'gate_requested' AND detail:gate_id::string IN ("
                                  + ", ".join(f":g{i}" for i in range(len(rows))) + ")", {f"g{i}": r["gate_id"] for i, r in enumerate(rows)})
@@ -1325,6 +1344,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
                 record = by_gate.get(row["gate_id"]) or {}
                 row["approvers"] = loads(record.get("approvers")) or []
                 row["target_workspace"] = record.get("target_workspace")
+                row["plan"] = loads(record.get("plan"))
         if to_approve:
             rows = [r for r in rows if self.can_approve(caller, {**r, "decision": "pending_approval"})]
         return rows[:cut]
@@ -1335,17 +1355,25 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         policy = self.policy_at(gate.get("policy_version"))
         if self._dev_approver(caller, policy):
             return  # the development exception (policy dev_approvers): recorded as such on approval
-        if caller.email == gate["requester"]:
-            hint = "요청자 본인은 승인할 수 없습니다" if action == "approve" else "요청자 본인은 반려 대신 aops deploy --cancel로 취소합니다"
+        problem = self._separation(caller, gate, policy)
+        if problem == "self":
+            hint = "요청자 본인은 승인할 수 없습니다 (정책의 직무 분리)" if action == "approve" else "요청자 본인은 반려 대신 aops deploy --cancel로 취소합니다"
             raise ServiceError(403, "self_approval", hint, f"aops {action}")
+        if problem == "team":
+            raise ServiceError(403, "same_team", "이 정책은 담당자·담당 팀·협업자의 승인을 받지 않습니다 (직무 분리: 담당 팀 승인 금지)", f"aops {action}")
         if not self._is_approver(caller, gate, policy):
-            who = ", ".join(gate.get("approvers") or []) or f"승인 그룹 {policy['approver_group']}"
-            raise ServiceError(403, "not_approver", f"이 요청은 지정 승인자({who})만 승인·반려할 수 있습니다", f"aops {action}")
+            plan = self.gate_plan(gate)
+            raise ServiceError(403, "not_approver", f"이 요청의 승인자가 아닙니다. 필요한 승인: {plan['why']}", f"aops {action}")
+
+    def _separation(self, caller: Caller, gate: dict[str, Any], policy: dict[str, Any]) -> str | None:
+        agent = self.agent(gate["agent_id"]) or {}
+        return approval.separation_problem(policy.get("separation"), caller.email, caller.groups, gate["requester"], agent,
+                                           loads(agent.get("collaborators")) or [])
 
     def reject(self, caller: Caller, gate_id: str, reason: str) -> dict[str, Any]:
         gate = self.gate(gate_id)
         self._check_approver(caller, gate, "reject")
-        self.sql.run(f"INSERT INTO {self.sql.table('approvals')} VALUES (:id, :g, :by, 'reject', :c, 'console', current_timestamp())",
+        self.sql.run(f"INSERT INTO {self.sql.table('approvals')} (approval_id, gate_id, approver, decision, comment, channel, decided_at, slot) VALUES (:id, :g, :by, 'reject', :c, 'console', current_timestamp(), NULL)",
                      {"id": now_id(), "g": gate_id, "by": caller.email, "c": reason})
         if self.sql.update(f"UPDATE {self.sql.table('release_gates')} SET decision = 'rejected', decision_reason = :why, "
                            "updated_at = current_timestamp() WHERE gate_id = :g AND decision = 'pending_approval'",
@@ -1377,13 +1405,18 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
                         {"g": gate_id, "by": caller.email}):
             raise ServiceError(409, "already_approved", "이미 승인했습니다. 필요한 승인 수는 서로 다른 승인자로 채웁니다", "aops approve")
         exception = self.approval_exception(caller, gate)
-        note = (f"[개발 예외 승인: 정책 dev_approvers{', 본인 요청' if caller.email == gate['requester'] else ', 지정 승인자 아님'}] " if exception else "") + (comment or "")
-        self.sql.run(f"INSERT INTO {self.sql.table('approvals')} VALUES (:id, :g, :by, 'approve', :c, 'console', current_timestamp())",
-                     {"id": now_id(), "g": gate_id, "by": caller.email, "c": note or None})
-        approved = self.sql.one(f"SELECT count(DISTINCT approver) AS n FROM {self.sql.table('approvals')} WHERE gate_id = :g AND decision = 'approve'",
-                                {"g": gate_id})
-        if int(approved["n"]) >= int(gate["required_approvals"]):
-            self._approved(gate, caller.email, "dev_approver" if exception else None)
+        plan, filled = self.gate_plan(gate), self.filled_seats(gate_id)
+        seat = approval.open_seat(plan["slots"], filled, caller.email, caller.groups, gate.get("approvers") or [])
+        if seat is None and exception:  # the development exception fills what is left
+            seat = next((s["id"] for s in plan["slots"] if filled.get(s["id"], 0) < s["count"]), "open")
+        own = caller.email.lower() == gate["requester"].lower()
+        note = ((f"[개발 예외 승인: 정책 dev_approvers{', 본인 요청' if own else ', 지정 승인자 아님'}] " if exception
+                 else "[본인 승인: 정책이 허용] " if own else "") + (comment or ""))
+        self.sql.run(f"INSERT INTO {self.sql.table('approvals')} (approval_id, gate_id, approver, decision, comment, channel, decided_at, slot) VALUES (:id, :g, :by, 'approve', :c, 'console', current_timestamp(), :slot)",
+                     {"id": now_id(), "g": gate_id, "by": caller.email, "c": note or None, "slot": seat})
+        filled[seat] = filled.get(seat, 0) + 1
+        if approval.complete(plan["slots"], filled):
+            self._approved(gate, caller.email, "dev_approver" if exception else "self_approval" if own else None)
         return self.gate(gate_id)
 
     def _approved(self, gate: dict[str, Any], actor: str, exception: str | None = None) -> None:
@@ -1555,6 +1588,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         record = self.gate_record(gate_id)
         row["approvers"] = list(record.get("approvers") or [])
         row["target_workspace"] = record.get("target_workspace")
+        row["plan"] = record.get("plan")
         return row
 
     def gate_record(self, gate_id: str) -> dict[str, Any]:
@@ -1640,16 +1674,15 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
         return out
 
     def _is_approver(self, caller: Caller, gate: dict[str, Any], policy: dict[str, Any]) -> bool:
-        """The named approvers when the request has them; otherwise the policy's approver group (or anyone)."""
-        named = gate.get("approvers") or []
-        if named:
-            groups = {g.lower() for g in caller.groups}
-            return any(a.lower() == caller.email.lower() or (a.lower().startswith("group:") and a[6:].strip().lower() in groups) for a in named)
-        return not policy["approver_group"] or policy["approver_group"] in caller.groups
+        """This person fills a seat still open in the request's plan (group seats: that group; open seats: the named
+        approvers, else the policy's group or anyone)."""
+        plan = self.gate_plan(gate)
+        return approval.open_seat(plan["slots"], self.filled_seats(gate["gate_id"]), caller.email, caller.groups,
+                                  gate.get("approvers") or []) is not None
 
     def check_someone_approves(self, caller: Caller, approvers: list[str], policy: dict[str, Any]) -> None:
         """Named approvers that are only the requester: nobody could approve the request (it would wait for ever)."""
-        if approvers and not self._dev_approver(caller, policy) and all(
+        if approvers and policy.get("separation") != "self_allowed" and not self._dev_approver(caller, policy) and all(
                 not a.lower().startswith("group:") and a.lower() == caller.email.lower() for a in approvers):
             raise ServiceError(409, "no_other_approver", "지정 승인자가 요청자 본인뿐이라 승인할 사람이 없습니다. SPEC.md approvers에 다른 사람을 더하세요",
                                "aops deploy")
@@ -1661,12 +1694,12 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, Workspace
     def approval_exception(self, caller: Caller, gate: dict[str, Any], policy: dict[str, Any] | None = None) -> bool:
         """Would this approval only stand on the development exception (own request, or not a named approver)?"""
         policy = policy or self.policy_at(gate.get("policy_version"))
-        return self._dev_approver(caller, policy) and (caller.email == gate["requester"] or not self._is_approver(caller, gate, policy))
+        return self._dev_approver(caller, policy) and (self._separation(caller, gate, policy) is not None or not self._is_approver(caller, gate, policy))
 
     def can_approve(self, caller: Caller, gate: dict[str, Any]) -> bool:
         policy = self.policy_at(gate.get("policy_version"))
         return gate["decision"] == "pending_approval" and (
-            self._dev_approver(caller, policy) or (caller.email != gate["requester"] and self._is_approver(caller, gate, policy)))
+            self._dev_approver(caller, policy) or (self._separation(caller, gate, policy) is None and self._is_approver(caller, gate, policy)))
 
     def _set_gate(self, gate_id: str, **values: Any) -> None:
         sets = ", ".join(f"{k} = :{k}" for k in values)
@@ -1968,6 +2001,21 @@ def check_policy_changes(changes: dict[str, Any]) -> dict[str, Any]:
         out["dev_approvers"] = dev_approver_list(out["dev_approvers"])
     if "required_approvals" in out:
         out["required_approvals"] = max(1, int(out["required_approvals"]))
+    if "approval_rules" in out:
+        rules = []
+        for i, rule in enumerate(out["approval_rules"] or []):
+            if not isinstance(rule, dict) or not isinstance(rule.get("when") or {}, dict):
+                raise ServiceError(400, "bad_policy", f"승인 규칙 {i + 1}: when은 SPEC 항목 → 값 목록입니다")
+            when = {str(k): [str(v) for v in (vals if isinstance(vals, list) else [vals])] for k, vals in (rule.get("when") or {}).items()}
+            item: dict[str, Any] = {"when": when}
+            if rule.get("auto"):
+                item["auto"] = True
+            else:
+                if rule.get("group"):
+                    item["group"] = str(rule["group"]).strip()
+                item["count"] = max(1, int(rule.get("count") or 1))
+            rules.append(item)
+        out["approval_rules"] = rules
     return out
 
 

@@ -67,8 +67,8 @@ class ApprovalRule(BaseModel):
                                        description="SPEC 항목 → 맞는 값들. 모든 항목이 맞으면 이 규칙. 비면 늘 맞음")
     auto: bool = Field(False, description="true: 승인 없이 (지정 승인자가 있으면 그 사람의 승인은 받는다)")
     group: str | None = Field(None, examples=["ai-leads"], description="이 그룹 사람만 채우는 자리 (지정 승인자로 대신 못 함)")
-    count: int = Field(1, ge=1, description="필요한 승인 수")
-    also_named: bool = Field(False, description="true: 그룹 승인에 더해 지정 승인자(없으면 승인 그룹)의 승인 1명")
+    count: int = Field(1, ge=1, description="필요한 승인 수. 그룹이 없으면 지정 승인자(없으면 정책의 승인 그룹)가 채운다. "
+                       "에이전트에 지정 승인자가 있으면 그룹 자리나 자동이어도 그중 1명의 승인을 더 받는다")
 
 
 class PolicyChange(BaseModel):

@@ -16,6 +16,11 @@ def service(policy=None):
     svc = object.__new__(Service)
     svc.policy = lambda name=None: (1, {**DEFAULT_POLICY, **(policy or {})})
     svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
+    svc.policy_at = lambda version: svc.policy()[1]
+    svc.gate_record = lambda gate_id: {}
+    svc.filled_seats = lambda gate_id: {}
+    svc.agent = lambda agent_id: {"agent_id": agent_id, "owner": "dev@x.com"}
+    svc.version = lambda agent_id, version: None
     return svc
 
 
@@ -48,7 +53,7 @@ def test_named_approvers_stop_auto_approval_even_when_the_policy_is_auto():
                               run=lambda s, p=None: pytest.fail("auto-approved"))
     svc._approved = lambda g, actor: pytest.fail("auto-approved")
     svc._after_gate("g1", "r1")
-    assert moved[0]["why"] == "지정 승인자 승인 필요: boss@x.com (리포트를 보고 승인)"
+    assert moved[0]["why"] == "정책의 자동 승인 + 지정 승인자 boss@x.com 중 1명"
 
 
 def test_the_approver_list_shows_only_requests_waiting_for_me():

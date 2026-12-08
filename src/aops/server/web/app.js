@@ -1074,11 +1074,12 @@ async function gatePage(root, id) {
         h("button", { class: "btn primary", onclick: () => decide("approve") }, act("approve"))))) : null;
   const waiting = g.decision === "pending_approval" && !g.can_approve
     ? h("div", { class: "note mt-s" }, g.requester === (state.me && state.me.user) ? "내 요청입니다. 지정 승인자가 이 리포트를 보고 결정합니다."
-      : `이 요청은 ${g.approvers.length ? `지정 승인자(${g.approvers.join(", ")})` : "승인 그룹"}가 결정합니다.`) : null;
+      : `필요한 승인: ${g.plan ? g.plan.why : g.approvers.length ? `지정 승인자(${g.approvers.join(", ")})` : "승인 그룹"}`) : null;
   const request = h("div", { class: "card pad", "data-tour": "gate-request" }, h("h2", {}, "요청"),
     h("dl", { class: `kv ${panel ? "" : "two-col"}` },
       h("dt", {}, "사유"), h("dd", {}, g.reason || "–"),
-      h("dt", {}, "지정 승인자"), h("dd", {}, g.approvers.length ? g.approvers.join(", ") : h("span", { class: "muted" }, "없음 (정책의 승인 그룹)")),
+      h("dt", {}, "지정 승인자"), h("dd", {}, g.approvers.length ? g.approvers.join(", ") : h("span", { class: "muted" }, "없음")),
+      g.plan ? [h("dt", {}, "필요한 승인"), h("dd", {}, g.plan.why)] : null,
       h("dt", {}, "평가·승인 방식"), h("dd", {}, `${MODE[g.validation_policy_mode]} · ${MODE[g.approval_mode] || g.approval_mode} (승인 ${g.approvals}/${g.required_approvals})`),
       g.target_workspace ? [h("dt", {}, "운영 워크스페이스"), h("dd", {}, g.target_workspace)] : null,
       h("dt", {}, "결정"), h("dd", {}, g.decision_reason || (g.approved_by ? `승인 ${g.approved_by === "policy:auto" ? "정책 자동" : g.approved_by}` : "–"))),
@@ -1866,9 +1867,36 @@ async function policyPage(root, params) {
     return box;
   };
   const group = h("input", { type: "text", value: pol.approver_group || "", placeholder: "비우면 요청자가 아닌 누구나", disabled: !isAdmin });
+  const count = h("input", { type: "number", min: 1, value: pol.required_approvals || 1, style: "width:80px", disabled: !isAdmin });
+  pick.separation = pol.separation || "no_self";
+  const rules = (pol.approval_rules || []).map((r) => ({ ...r }));
+  const rulesBox = h("div", {});
+  const SPEC_FIELDS = [["data_sensitivity", "민감도"], ["service_criticality", "중요도"], ["security_level", "보안 등급"], ["build_type", "종류"]];
+  const drawRules = () => fill(rulesBox, rules.length ? h("table", { class: "data" },
+    h("thead", {}, h("tr", {}, ["순서", "조건 (SPEC 값, 쉼표로 여럿)", "필요한 승인", ""].map((t) => h("th", {}, t)))),
+    h("tbody", {}, rules.map((r, i) => {
+      const [field] = Object.keys(r.when || {}).concat("data_sensitivity");
+      const fieldSel = h("select", { disabled: !isAdmin, onchange: (e) => { r.when = { [e.target.value]: (r.when || {})[field] || [] }; } },
+        SPEC_FIELDS.map(([k, label]) => h("option", { value: k, selected: k === field }, label)));
+      const values = h("input", { type: "text", value: ((r.when || {})[field] || []).join(", "), placeholder: "비우면 늘 맞음", disabled: !isAdmin,
+        oninput: (e) => { const k = fieldSel.value; const v = e.target.value.split(",").map((x) => x.trim()).filter(Boolean); r.when = v.length ? { [k]: v } : {}; } });
+      const kind = h("select", { disabled: !isAdmin, onchange: (e) => { r.auto = e.target.value === "auto"; draw2(); } },
+        h("option", { value: "people", selected: !r.auto }, "사람 승인"), h("option", { value: "auto", selected: !!r.auto }, "자동"));
+      const who = h("span", {});
+      const draw2 = () => fill(who, r.auto ? h("span", { class: "muted" }, "지정 승인자가 있으면 그중 1명") : [
+        h("input", { type: "text", value: r.group || "", placeholder: "그룹 (비우면 지정 승인자)", style: "width:170px", disabled: !isAdmin,
+          oninput: (e) => { r.group = e.target.value.trim() || undefined; } }),
+        h("input", { type: "number", min: 1, value: r.count || 1, style: "width:60px", disabled: !isAdmin, oninput: (e) => { r.count = Number(e.target.value) || 1; } }), " 명"]);
+      draw2();
+      return h("tr", {}, h("td", { class: "mono" }, i + 1), h("td", {}, h("div", { class: "row" }, fieldSel, values)), h("td", {}, h("div", { class: "row" }, kind, who)),
+        h("td", {}, isAdmin ? h("button", { class: "btn small ghost", onclick: () => { rules.splice(i, 1); drawRules(); } }, "빼기") : null));
+    }))) : h("div", { class: "muted" }, "규칙이 없습니다. 모든 요청에 아래 기본값을 씁니다."),
+    isAdmin ? h("button", { class: "btn small mt-s", onclick: () => { rules.push({ when: {}, count: 1 }); drawRules(); } }, "규칙 더하기") : null);
+  drawRules();
   const save = async () => {
     try {
       const saved = await post("/admin/policies", { name, ...pick, approver_group: group.value.trim(), approvers_required: required.checked,
+        required_approvals: Number(count.value) || 1, approval_rules: rules,
         dev_approvers: devApprovers.value.split(",").map((x) => x.trim()).filter(Boolean) });
       toast(`${name === "default" ? "조직 기본 정책" : name} v${saved.policy_version} 적용`, "ok");
       if (!current) location.hash = `#/policy?name=${enc(name)}`; else render();
@@ -1887,9 +1915,15 @@ async function policyPage(root, params) {
       h("div", { class: "card pad", "data-tour": "pol-rules" }, h("h2", {}, `평가·승인 규칙 (${label})`),
         h("div", { class: "field" }, h("span", {}, "평가 방식"), segFor("validation_mode", [["mandatory", "필수"], ["optional", "선택"], ["exempt", "면제"]]),
           h("small", {}, "필수: 실패하면 반려 · 선택: 실패해도 승인자에게 · 면제: 평가 없이")),
-        h("div", { class: "field" }, h("span", {}, "승인 방식"), segFor("approval_mode", [["required", "사람 승인"], ["optional", "선택"], ["auto", "자동 승인"]]),
+        h("div", { class: "field" }, h("span", {}, "기본 승인 방식 (맞는 규칙이 없을 때)"), segFor("approval_mode", [["required", "사람 승인"], ["optional", "선택"], ["auto", "자동 승인"]]),
           h("small", {}, "선택: SPEC 중요도 low이고 민감도 public·internal이면 자동, 아니면 승인자")),
-        h("label", { class: "field" }, h("span", {}, "승인 그룹"), group, h("small", {}, "지정 승인자가 없을 때 승인")),
+        h("div", { class: "field" }, h("span", {}, "승인 규칙 (위에서부터 처음 맞는 것)"), rulesBox,
+          h("small", {}, "그룹을 정한 자리는 그 그룹 사람만 채웁니다. 지정 승인자로 대신할 수 없고, 지정 승인자가 있으면 그중 1명의 승인을 더 받습니다.")),
+        h("div", { class: "grid two" },
+          h("label", { class: "field" }, h("span", {}, "기본 승인 그룹"), group, h("small", {}, "맞는 규칙이 없고 지정 승인자도 없을 때")),
+          h("label", { class: "field" }, h("span", {}, "기본 승인 수"), count)),
+        h("div", { class: "field" }, h("span", {}, "직무 분리"), segFor("separation", [["no_self", "본인 승인 금지"], ["no_team", "담당 팀 승인 금지"], ["self_allowed", "본인 승인 허용"]]),
+          h("small", {}, "담당 팀 승인 금지: 담당자·담당 팀·협업자도 승인하지 못합니다. 본인 승인 허용: 기록에 본인 승인으로 남습니다")),
         h("label", { class: "row toggle" }, required, h("b", {}, "에이전트마다 지정 승인자 필수"),
           h("small", { class: "muted" }, "없으면 셀프 체크·평가 ERROR")),
         h("label", { class: "field" }, h("span", {}, "개발용 예외 승인자 (본인 요청도 승인)"), devApprovers,
