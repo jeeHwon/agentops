@@ -34,6 +34,7 @@ from .browse import BrowseMixin
 from .clients import WorkspacesMixin
 from .devapp import DevAppMixin, trace_keys
 from .traces import TracesMixin
+from .monitoring import MonitoringMixin
 from .projects import ProjectsMixin
 from .nocode import NoCodeMixin
 from .userspace import UserSpaceMixin
@@ -110,7 +111,7 @@ class Config:
         return self.registry.split(".")[1]
 
 
-class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMixin, BrowseMixin, WorkspacesMixin):
+class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMixin, MonitoringMixin, BrowseMixin, WorkspacesMixin):
     def __init__(self, config: Config, workspace: Any = None):
         from databricks.sdk import WorkspaceClient
 
@@ -1498,6 +1499,11 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
     def _approved(self, gate: dict[str, Any], actor: str, exception: str | None = None) -> None:
         if gate.get("action") == "archive":
             return self._archive_approved(gate, actor, exception)
+        for kind in ("collect", "integrity"):  # the scheduled Jobs, made the first time; never fail an approval
+            try:
+                self._job(kind)
+            except Exception:
+                pass
         deployment_id = now_id()
         if not self.sql.update(f"UPDATE {self.sql.table('release_gates')} SET decision = 'approved', deployment_id = :d, "
                                "updated_at = current_timestamp() WHERE gate_id = :g AND decision = 'pending_approval'",
@@ -2078,6 +2084,19 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         from databricks.sdk.service import compute, jobs
 
         registry, wheel = self.config.registry, self.config.dist_wheel
+        if kind == "integrity":
+            description = ("aops 무결성 점검. 하루 한 번 운영 자원이 승인된 버전과 같은지 봅니다: 스킬은 UC 스킬 파일의 해시, "
+                           "노코드는 운영용 Genie 정의의 해시, 코드 기반은 운영 앱 소스의 파일(agent.toml·app.yaml 빼고).\n"
+                           f"실행 코드: {wheel} 의 aops-job → aops.dbx.monitoring.MonitoringMixin.check_integrity\n결과: {registry}.integrity_checks")
+            return {
+                "name": "aops-integrity", "description": description, "max_concurrent_runs": 1,
+                "schedule": jobs.CronSchedule(quartz_cron_expression="0 0 3 * * ?", timezone_id="UTC"),
+                "environments": [jobs.JobEnvironment(environment_key="aops", spec=compute.Environment(
+                    environment_version="2", dependencies=[wheel, "databricks-sdk>=0.158"]))],
+                "tasks": [jobs.Task(task_key="integrity", environment_key="aops", max_retries=1, description=description.split("\n")[0],
+                                    python_wheel_task=jobs.PythonWheelTask(package_name="aops_cli", entry_point="aops-job", parameters=[
+                                        "--kind", "integrity", "--id", "-", "--registry", registry, "--warehouse", self.config.warehouse_id]))],
+            }
         if kind == "collect":
             minutes = int((self.settings().get("trace") or {}).get("interval_minutes") or 60)
             description = ("aops 트레이스 수집. 정해진 주기로 운영 에이전트의 실험(정책이 정하면 개발 실험도)에서 새 트레이스를 "

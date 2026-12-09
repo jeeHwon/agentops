@@ -264,7 +264,7 @@ async function download(path, filename) {
 const NAV = [
   ["작업", [["projects", "folder", "프로젝트"], ["agents", "grid", "에이전트"], ["gates", "inbox", "배포 요청함"]]],
   ["도구", [["register", "upload", "폴더·zip 등록"], ["genie", "sparkle", "Genie 점검"]]],
-  ["관리", [["policy", "sliders", "정책·평가 프롬프트"]]],
+  ["관리", [["policy", "sliders", "정책·평가 프롬프트"], ["monitor", "live", "운영 현황"]]],
   ["도움말", [["help", "compass", "튜토리얼·가이드"], ["guide", "terminal", "CLI·Genie Code"]]],
 ];
 const ROLE = { developer: "개발자", approver: "승인자", admin: "관리자" };
@@ -332,6 +332,7 @@ async function render() {
         if (parts[1]) { show("projects", [h("a", { href: "#/projects" }, "프로젝트"), "/", h("b", {}, parts[1])], body); await projectPage(body, parts[1]); }
         else { show("projects", [h("b", {}, "프로젝트")], body); await projectsPage(body); }
         break;
+      case "monitor": show("monitor", [h("b", {}, "운영 현황")], body); await monitorPage(body); break;
       case "register": show("register", [h("b", {}, "폴더·zip 등록")], body); registerPage(body, params); break;
       case "new": show("new", [h("b", {}, "새 에이전트")], body); newPage(body, params); break;
       case "genie": show("genie", [h("b", {}, "Genie 점검")], body); geniePage(body, params); break;
@@ -1743,6 +1744,41 @@ function newPage(root, params) {
         h("div", { class: "form-foot row" }, h("span", { class: "muted" }, `담당자(owner)는 나입니다${state.me ? ` (${state.me.user})` : ""}.`), h("span", { class: "right row" }, zipBtn, submit))),
       h("div", { class: "card pad help", "data-tour": "new-flow" }, help)),
     result);
+}
+
+// ── 운영 현황 ────────────────────────────────────────────────────────────────
+
+async function monitorPage(root) {
+  const [status, integrity, devApps] = await Promise.all([get("/monitor/status").catch(() => null), get("/monitor/integrity").catch(() => []),
+    get("/monitor/dev-apps").catch(() => [])]);
+  const isAdmin = state.me && (state.me.roles || []).includes("admin");
+  const RESULT = { SUCCESS: ["성공", "ok"], FAILED: ["실패", "bad"], CANCELED: ["취소", "plain"] };
+  const dash = isAdmin ? h("button", { class: "btn", onclick: async (e) => {
+    e.target.disabled = true;
+    try { const r = await post("/monitor/dashboard", {}); toast("대시보드를 만들었습니다", "ok"); window.open(r.url, "_blank"); } catch (err) { fail(err); }
+    e.target.disabled = false;
+  } }, icon("external", 14), "사용량 대시보드 만들기") : null;
+  root.replaceChildren(
+    pageHead("운영 현황", status ? `서버 ${status.server_version} · 레지스트리 ${status.registry}` : "상태를 읽지 못했습니다", dash ? [dash] : [], "aops monitor", "live"),
+    h("div", { class: "card mt" }, h("h2", { class: "pad" }, "Job"), h("table", { class: "data" },
+      h("thead", {}, h("tr", {}, ["Job", "마지막 실행", "결과"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, ((status && status.jobs) || []).map((j) => h("tr", {}, h("td", { class: "mono" }, j.name),
+        h("td", {}, j.last ? h("a", { class: "ext", href: j.last.url, target: "_blank" }, when(new Date(j.last.start_time).toISOString())) : h("span", { class: "muted" }, j.job_id ? "실행 없음" : "아직 없음")),
+        h("td", {}, j.last ? h("span", { class: `badge ${(RESULT[j.last.result] || ["", "plain"])[1]}` }, (RESULT[j.last.result] || [j.last.state])[0]) : "–")))))),
+    status && status.stuck.length ? h("div", { class: "note warn mt" }, `한 시간 넘게 멈춘 요청 ${status.stuck.length}건: `,
+      status.stuck.map((g) => h("a", { href: `#/gates/${enc(g.gate_id)}`, style: "margin-right:8px" }, `${g.agent_id} ${g.version}`))) : null,
+    h("div", { class: "card mt" }, h("h2", { class: "pad" }, "무결성 점검 (운영 자원 = 승인된 버전)"), integrity.length ? h("table", { class: "data" },
+      h("thead", {}, h("tr", {}, ["에이전트", "버전", "결과", "다른 것", "점검"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, integrity.map((r) => h("tr", {}, h("td", {}, h("a", { href: `#/agents/${enc(r.agent_id)}` }, r.agent_id)), h("td", { class: "mono" }, r.version),
+        h("td", {}, h("span", { class: `badge ${r.status === "ok" ? "ok" : "bad"}` }, { ok: "같음", mismatch: "다름", error: "점검 못함" }[r.status] || r.status)),
+        h("td", { class: "mono" }, ((r.detail || {}).different || []).join(", ") || (r.detail || {}).error || "–"), h("td", { class: "muted" }, when(r.checked_at))))))
+      : h("div", { class: "empty pad" }, "아직 점검 결과가 없습니다. 처음 운영에 내보낸 뒤 하루 한 번 돕니다.")),
+    h("div", { class: "card mt" }, h("h2", { class: "pad" }, "개발 앱 (개발이 끝나면 지울 대상)"), devApps.length ? h("table", { class: "data" },
+      h("thead", {}, h("tr", {}, ["에이전트", "개발 앱", "마지막 개발 배포", "시각"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, devApps.map((d) => h("tr", {}, h("td", {}, h("a", { href: `#/agents/${enc(d.agent_id)}` }, d.agent_id)),
+        h("td", {}, d.app_url ? h("a", { class: "ext", href: d.app_url, target: "_blank" }, d.app_name) : h("span", { class: "mono" }, d.app_name)),
+        h("td", {}, d.status), h("td", { class: "muted" }, when(d.started_at))))))
+      : h("div", { class: "empty pad" }, "개발 앱이 없습니다.")));
 }
 
 // ── 프로젝트 ────────────────────────────────────────────────────────────────

@@ -83,7 +83,7 @@
 
 | 명령 | API |
 | --- | --- |
-| `aops monitor` | `GET /api/v1/monitor/usage`<br>`GET /api/v1/monitor/budgets`<br>`GET /api/v1/monitor/costs`<br>`GET /api/v1/monitor/agents`<br>`GET /api/v1/monitor/quality`<br>`GET /api/v1/monitor/guardrails` |
+| `aops monitor` | `GET /api/v1/monitor/usage`<br>`GET /api/v1/monitor/budgets`<br>`GET /api/v1/monitor/costs`<br>`GET /api/v1/monitor/agents`<br>`GET /api/v1/monitor/quality`<br>`GET /api/v1/monitor/guardrails`<br>`GET /api/v1/monitor/status`<br>`GET /api/v1/monitor/integrity`<br>`GET /api/v1/monitor/dev-apps` |
 | `aops monitor dashboard` | `POST /api/v1/monitor/dashboard` |
 | `aops monitor --web` | 없음: console 화면을 브라우저로 여는 일이다 |
 | `aops doctor` | `GET /api/v1/doctor` |

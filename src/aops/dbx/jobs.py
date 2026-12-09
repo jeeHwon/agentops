@@ -7,6 +7,7 @@ results and where the result is recorded.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from typing import Any
 
@@ -92,13 +93,20 @@ def print_deploy(gate_id: str, registry: str, report: dict[str, Any]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="aops-job")
-    parser.add_argument("--kind", choices=["evaluate", "validate", "deploy", "collect"], required=True,
+    parser.add_argument("--kind", choices=["evaluate", "validate", "deploy", "collect", "integrity"], required=True,
                         help="validate: the same as evaluate (Jobs made before 0.1.0.dev16) · collect: the trace collection")
     parser.add_argument("--id", required=True, help="validation_run_id (evaluate) or gate_id (deploy)")
     parser.add_argument("--registry", required=True)
     parser.add_argument("--warehouse", required=True)
     args = parser.parse_args(argv)
     service = Service(Config(registry=args.registry, warehouse_id=args.warehouse))
+    if args.kind == "integrity":
+        report = service.check_integrity()
+        print(f"aops integrity — 무결성 점검: 운영 에이전트 {report['checked']}개", flush=True)
+        for row in report["mismatch"]:
+            print(f"  ✗ {row['agent_id']} {row['version']}: {row['status']} {json.dumps(row['detail'], ensure_ascii=False)[:300]}", flush=True)
+        print(f"\n결과: run_id {report['run_id']} → {args.registry}.integrity_checks", flush=True)
+        return 0
     if args.kind == "collect":
         report = service.collect_traces()
         print("aops collect — 트레이스 수집", flush=True)

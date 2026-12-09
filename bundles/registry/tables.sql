@@ -190,6 +190,17 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.deployments (
 COMMENT '배포 결과. 배포 Job이 쓴다'
 TBLPROPERTIES ('delta.feature.catalogManaged' = 'supported');
 
+CREATE TABLE IF NOT EXISTS __SCHEMA__.integrity_checks (
+  run_id STRING NOT NULL COMMENT '점검 실행 ID',
+  agent_id STRING NOT NULL COMMENT '에이전트 ID',
+  version STRING COMMENT '운영 버전',
+  status STRING NOT NULL COMMENT 'ok(승인된 버전과 같음) | mismatch(다름) | error(점검하지 못함)',
+  detail VARIANT COMMENT '본 것과 다른 것 (UC 스킬, 운영용 Genie, 운영 앱 소스의 파일)',
+  checked_at TIMESTAMP NOT NULL COMMENT '점검 시각 (UTC)'
+)
+COMMENT '무결성 점검 Job의 결과. 운영 자원이 승인된 버전과 같은지 하루 한 번 본다'
+TBLPROPERTIES ('delta.feature.catalogManaged' = 'supported');
+
 CREATE TABLE IF NOT EXISTS __SCHEMA__.trace_sources (
   agent_id STRING NOT NULL COMMENT '에이전트 ID',
   env STRING NOT NULL COMMENT 'prod(운영) | dev(개발 앱)',
