@@ -36,7 +36,7 @@ def test_folder_upload_makes_the_same_zip_as_the_cli(tmp_path):
 
 def test_template_is_the_init_folder_with_this_server(tmp_path):
     client = TestClient(create_app(edition="dbx"))
-    resp = client.post("/api/v1/projects/template", json={"name": "price-helper", "type": "skill"},
+    resp = client.post("/api/v1/agents/template", json={"name": "price-helper", "type": "skill"},
                        headers={"x-forwarded-host": "aops-server-1.aws.databricksapps.com"})
     assert resp.status_code == 200 and resp.headers["content-type"] == "application/zip"
     with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
@@ -44,9 +44,9 @@ def test_template_is_the_init_folder_with_this_server(tmp_path):
         toml = zf.read("price-helper/aops.toml").decode()
     assert "price-helper/SPEC.md" in names and "price-helper/agent/skills/my-skill/SKILL.md" in names
     assert 'server = "https://aops-server-1.aws.databricksapps.com"' in toml
-    assert client.post("/api/v1/projects/template", json={"name": "Bad Name"}).status_code == 400
-    assert client.post("/api/v1/projects/template", json={"name": "x", "type": "no_code"}).status_code == 400  # POST /projects
-    resp = client.post("/api/v1/projects/template", json={"name": "price-helper", "type": "skill", "description": "할인 합계를 계산한다",
+    assert client.post("/api/v1/agents/template", json={"name": "Bad Name"}).status_code == 400
+    assert client.post("/api/v1/agents/template", json={"name": "x", "type": "no_code"}).status_code == 400  # POST /projects
+    resp = client.post("/api/v1/agents/template", json={"name": "price-helper", "type": "skill", "description": "할인 합계를 계산한다",
                                                           "service_criticality": "low", "owner_group": "pricing"})
     with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
         spec = zf.read("price-helper/SPEC.md").decode()
@@ -65,6 +65,8 @@ class PolicySql:
                  '"git": {"connection": "c", "owner": "o"}}', "created_by": "admin@x.com", "created_at": "2026-11-13T00:00:00Z"}]
 
     def one(self, statement, params=None):
+        if (params or {}).get("n") == "_settings":
+            return None  # a registry from before: one policy row with the settings in it
         return {"policy_version": 3, "body": '{"validation_mode": "mandatory", "approval_mode": "auto", "git": {"connection": "c", "owner": "o"}}'}
 
     def atomic(self, statements):
@@ -85,17 +87,19 @@ def test_only_workspace_admins_change_the_policy():
     with pytest.raises(ServiceError):
         svc.set_policy(Caller("admin@x.com", groups=["admins"]), {"approval_mode": "sometimes"})
     svc.set_policy(Caller("admin@x.com", groups=["admins"]), {"approval_mode": "required"})
-    (retire, insert), = svc.sql.written
+    (settings, retire, insert), = svc.sql.written
     assert "status = 'retired'" in retire[0]
     body = insert[1]["b"]
-    assert insert[1]["v"] == 4 and body["approval_mode"] == "required"
-    assert body["git"] == {"connection": "c", "owner": "o"}  # what the console does not show stays
+    assert insert[1]["v"] == 5 and insert[1]["n"] == "default" and body["approval_mode"] == "required"
+    # a registry from before kept its settings (Git) in the one policy: they move to their own row, the policy has none
+    assert settings[1]["n"] == "_settings" and settings[1]["b"] == {"git": {"connection": "c", "owner": "o"}} and "git" not in body
 
 
 def test_me_tells_the_roles_the_screens_use():
     svc = policy_service()
     assert svc.me(Caller("a@x.com", groups=["admins"]))["roles"] == ["developer", "approver", "admin"]
-    svc.policy = lambda: (1, {"approver_group": "approvers"})
+    svc.policy = lambda name=None: (1, {"approver_group": "approvers"})
+    svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
     assert svc.me(Caller("d@x.com", groups=["users"]))["roles"] == ["developer"]
     assert svc.me(Caller("p@x.com", groups=["approvers"]))["roles"] == ["developer", "approver"]
 
@@ -148,16 +152,16 @@ def test_registration_route_takes_a_zip_or_folder_files(tmp_path, monkeypatch):
     archive = package.build(project).data
     got, notes = [], []
 
-    def register(caller, agent_id, data, version, bump, source=None, note=None):
+    def register(caller, agent_id, data, version, bump, source=None, note=None, **options):
         got.append(package.read(data))
         notes.append(note)
         return {"agent_id": agent_id, "version": "1.0.0", "status": "registered", "source_sha256": "x", "artifact_path": "/v",
                 "size_bytes": len(data), "registered_at": "2026-11-13T00:00:00Z", "spec": "{}", "skills": [], "note": note}
 
-    monkeypatch.setattr(routes, "service_for", lambda command: SimpleNamespace(register=register))
+    monkeypatch.setattr(routes, "service_for", lambda command: SimpleNamespace(register=register, agent=lambda agent_id: None))
     monkeypatch.setattr(routes, "caller_of", lambda request, svc: Caller("dev@x.com"))
     client = TestClient(create_app(edition="dbx"))
-    url = "/api/v1/projects/agent-x/registrations"
+    url = "/api/v1/agents/agent-x/registrations"
     assert client.post(url, files={"archive": ("agent-x.zip", archive, "application/zip")}).status_code == 201
     folder = [("files", (f"agent-x/{p.relative_to(project.root).as_posix()}", p.read_bytes())) for p in sorted(project.root.rglob("*")) if p.is_file()]
     answer = client.post(url, files=folder, data={"note": "사내 주소 제거"})

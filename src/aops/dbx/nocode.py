@@ -4,10 +4,10 @@ production Genie space that the aops service principal owns.
 - create: the server makes the agent folder (owned by the aops service principal; the author gets CAN MANAGE),
   writes SPEC.md there, and the author's own token makes the dev Genie space in it (new from tables, a copy of
   a space, or an existing space moved in). The service principal reads the dev space through the folder.
-- deploy request: SPEC.md and the dev definition are snapshotted into the agent volume (checks/<sha>.zip). The
-  Gate checks that snapshot and the deploy Job puts the same snapshot into the production space, so what was
-  checked is what goes out. The version number is given when the deploy succeeds: 1.0.0 first, then major when
-  the data sources change and minor otherwise.
+- register: SPEC.md and the dev definition now, as JSON in a version zip like the other kinds (1.0.0 first, then
+  major when the data sources change and minor otherwise; the person can pick another step). A deploy request
+  without a version registers the dev definition first and asks for that version, so what was evaluated and what
+  goes out is the same registered version. The evaluation checks at its end that the dev definition did not move.
 - promote: CAN RUN on the production space. load: its link (Genie checks CAN RUN itself).
 
 With more than one workspace (aops.workspaces) the dev space and its folder are in the development workspace
@@ -24,9 +24,10 @@ from typing import Any
 
 from .. import package
 from . import genie_rules
-from .base import AGENT_ID, CRITICALITY, SENSITIVITY, VERSION_COLUMNS, Caller, ServiceError, clean_note, gate_open_error, now_id
+from .base import AGENT_COLUMNS, AGENT_ID, CRITICALITY, SENSITIVITY, VERSION_COLUMNS, Caller, ServiceError, clean_note, gate_open_error, now_id
 
-ROOT = "/Workspace/aops/no-code"  # admin setup makes it and gives the aops service principal CAN MANAGE
+ROOT = "/Workspace/aops/no-code"  # older no-code agent folders (new ones are in their project or my folder)
+PRODUCTION_ROOT = "/Workspace/aops/production"  # production Genie: <root>/<project>/<agent>, only the service principal edits
 PRODUCTION = "_production"  # production spaces: <root>/_production/<agent_id> (an agent id never starts with "_")
 SPACE = "genie/space.json"
 SPACE_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -41,7 +42,7 @@ name = "{name}"
 edition = "dbx"
 
 [agent]
-build_type = "no_code"     # 노코드(Genie Agent). 정의는 genie/space.json: 배포 요청 때 개발용 Genie에서 뜬 스냅샷
+build_type = "no_code"     # 노코드(Genie Agent). 정의는 genie/space.json: 등록 때 개발용 Genie에서 뜬 것
 """
 
 TEXT_TEMPLATE = """\
@@ -217,14 +218,36 @@ class NoCodeMixin:
         if not warehouse:  # a warehouse belongs to its workspace: the server's own is not there
             raise ServiceError(400, "no_warehouse", f"{ws.name} 워크스페이스의 SQL warehouse를 고르세요", "aops init")
 
-        folder = self._agent_folder(agent_id, wc)
-        self._share_folder(folder, caller.email, body.get("owner_group"), wc)
+        # Personal: my own folder. Team: the project folder (participants' permissions come down to it). The aops service
+        # principal makes it, so this also works when the development workspace is not the server's.
+        scope = body.get("scope") or "personal"
+        if scope == "team":
+            project = self.team_agent_project(caller, body.get("project"), "aops init")
+            placement = {"scope": "team", "project": project["project_id"],
+                         "collaborators": self.team_collaborators(caller, project["project_id"], body.get("collaborators"), "aops init")}
+            folder = f"{project['folder_path']}/{agent_id}"
+        elif scope == "personal":
+            placement = {"scope": "personal"}
+            folder = f"/Workspace/Users/{caller.email}/aops/{agent_id}"
+        else:
+            raise ServiceError(400, "bad_scope", "개인용(personal)이나 조직용(team)을 고릅니다", "aops init")
+        try:
+            if wc.workspace.get_status(folder):
+                raise ServiceError(409, "folder_exists", f"이미 있는 폴더입니다: {folder}", "aops init")
+        except ServiceError:
+            raise
+        except Exception:
+            pass  # not there yet
+        wc.workspace.mkdirs(folder)
+        if body.get("owner_group"):
+            self._share_folder(folder, caller.email, body.get("owner_group"), wc)
         spec = {"agent_id": agent_id, "name": (body.get("display_name") or "").strip() or agent_id, "build_type": "no_code",
                 "owner": caller.email, "owner_group": (body.get("owner_group") or "").strip(), "service_criticality": crit,
                 "data_sensitivity": sens, "security_level": (body.get("security_level") or "general").strip(),
                 "consumer_group": (body.get("consumer_group") or "").strip(), "description": description,
                 "approvers": ", ".join(a.strip() for a in body.get("approvers") or [] if a and a.strip()),
-                **({"target_workspace": body["target_workspace"].strip()} if (body.get("target_workspace") or "").strip() else {})}
+                **({"target_workspace": body["target_workspace"].strip()} if (body.get("target_workspace") or "").strip() else {}),
+                **placement}
         if spec.get("target_workspace"):
             self.target_of(spec, "no_code")
         notes = ("이 폴더의 Genie(개발용)를 고친 뒤 aops console에서 배포를 요청합니다. 배포 요청 때 이 파일과 개발용 정의를 "
@@ -247,10 +270,11 @@ class NoCodeMixin:
                             "배포 요청 전에 [점검]으로 확인하세요")
         try:
             self.sql.atomic([
-                (f"INSERT INTO {self.sql.table('agents')} VALUES (:id, :name, :desc, 'no_code', :owner, :group, :crit, :sens, :sec, "
-                 "'registered', parse_json(:spec), :by, current_timestamp(), current_timestamp())",
+                (f"INSERT INTO {self.sql.table('agents')} {AGENT_COLUMNS} VALUES (:id, :name, :desc, 'no_code', :owner, :group, :crit, :sens, :sec, "
+                 "'registered', parse_json(:spec), :by, current_timestamp(), current_timestamp(), :project, :scope, from_json(:collab, 'array<string>'))",
                  {"id": agent_id, "name": spec["name"], "desc": description, "owner": caller.email, "group": spec["owner_group"] or None,
-                  "crit": crit, "sens": sens, "sec": spec["security_level"], "spec": spec, "by": caller.email}),
+                  "crit": crit, "sens": sens, "sec": spec["security_level"], "spec": spec, "by": caller.email,
+                  **self.agent_placement(spec, caller)}),
                 self._genie_row(agent_id, space_id, folder, spec["consumer_group"] or None, warehouse, ws),
                 self._event_statement(agent_id, None, "create", caller.email,
                                       {"folder": folder, "dev_space_id": space_id, "genie_mode": mode, "source_space_id": source or None,
@@ -375,56 +399,23 @@ class NoCodeMixin:
                 "proposed": next_version([v["version"] for v in versions], "major" if change == "major" else None)}
 
     def request_no_code_deploy(self, caller: Caller, agent: dict[str, Any], reason: str | None) -> dict[str, Any]:
-        """Snapshot SPEC.md and the dev definition, then the usual Gate: evaluate → approval → deploy Job."""
-        import threading
-
+        """The dev definition now: the version it already is, or a new version registered first. Then the usual request."""
         agent_id = agent["agent_id"]
         snap = self.no_code_snapshot(agent)
         sha, same, production = snap["sha"], snap["same"], snap["production"]
-        if same:
-            if production and production["current_version"] == same["version"]:
-                raise ServiceError(409, "unchanged", f"운영 버전({same['version']})과 정의·SPEC.md가 같습니다. 개발용 Genie를 고친 뒤 요청하세요", "aops deploy")
-            return self.request_deploy(caller, agent_id, same["version"], reason)  # an earlier version again
+        if same and production and production["current_version"] == same["version"]:
+            raise ServiceError(409, "unchanged", f"운영 버전({same['version']})과 정의·SPEC.md가 같습니다. 개발용 Genie를 고친 뒤 요청하세요", "aops deploy")
         open_gate = self._open_gate(agent_id)
         if open_gate:
-            if (self.gate_snapshot(open_gate["gate_id"]) or {}).get("snapshot_sha256") == sha:
+            known = (self.version(agent_id, open_gate["version"]) or {}).get("source_sha256") or \
+                (self.gate_snapshot(open_gate["gate_id"]) or {}).get("snapshot_sha256")
+            if known == sha:
                 return self.advance(open_gate["gate_id"])  # the same request again: keep following it
             raise gate_open_error(open_gate)
-
-        proposed, change = snap["proposed"], snap["change"]
-        policy_version, policy = self.policy()
-        gate_id = now_id()
-        from .. import validate
-
-        snap_spec = package.front_matter(snap["files"]["SPEC.md"].decode("utf-8", "replace"))
-        approvers = validate.approvers_of(snap_spec)
-        self.check_someone_approves(caller, approvers, policy)
-        place = self.target_of(snap_spec, "no_code")
-        detail = {"gate_id": gate_id, "upgrade_type": change, "snapshot_sha256": sha, "snapshot_path": snap["path"],
-                  "approvers": approvers,
-                  "definition_sha256": genie_rules.definition_hash(snap["definition"]), "dev_space_id": snap["genie"]["dev_space_id"],
-                  "diff": diff(snap["previous"], snap["definition"]), **self.target_detail(place)}
-        self.sql.atomic([
-            (f"INSERT INTO {self.sql.table('release_gates')} VALUES (:g, :a, :v, :by, :why, current_timestamp(), :up, :p, :vm, NULL, "
-             ":am, :ch, :n, NULL, NULL, 'validating', NULL, NULL, current_timestamp())",
-             {"g": gate_id, "a": agent_id, "v": proposed, "by": caller.email, "why": reason, "up": change,
-              "p": policy_version, "vm": policy["validation_mode"], "am": policy["approval_mode"],
-              "ch": policy["approval_channel"], "n": int(policy["required_approvals"])}),
-            self._event_statement(agent_id, proposed, "gate_requested", caller.email, detail),
-        ])
-        # a passed evaluation of this very content (aops evaluate before the request) counts
-        from .service import WITH_REVIEW
-
-        passed = self.sql.one(f"SELECT validation_run_id FROM {self.sql.table('validation_runs')} WHERE agent_id = :a AND source_sha256 = :sha "
-                              f"AND policy_version = :p AND status = 'passed' AND mode = 'job' {WITH_REVIEW} ORDER BY started_at DESC LIMIT 1",
-                              {"a": agent_id, "sha": sha, "p": policy_version})
-        if policy["validation_mode"] == "exempt" or passed:
-            self._after_gate(gate_id, passed["validation_run_id"] if passed else None)
-        else:
-            run = self._start_run(caller, agent_id, proposed, sha)
-            self._set_gate(gate_id, validation_run_id=run["validation_run_id"])
-            threading.Thread(target=self._follow, args=(gate_id,), daemon=True).start()
-        return self.gate(gate_id)
+        if same:
+            return self.request_deploy(caller, agent_id, same["version"], reason)  # an earlier version again
+        row = self.register_no_code(caller, agent_id, note=reason)
+        return self.request_deploy(caller, agent_id, row["version"], reason)
 
     def gate_snapshot(self, gate_id: str) -> dict[str, Any] | None:
         """The snapshot a no-code request was made with (kept in its gate_requested record)."""
@@ -580,12 +571,14 @@ class NoCodeMixin:
         return space.space_id, "created"
 
     def _production_root(self, agent_id: str, wc: Any) -> str:
-        """<root>/_production/<id> in the production workspace (admin setup makes the root there), else the service
-        principal's home folder in it."""
-        for root in (ROOT, f"/Workspace/Users/{wc.current_user.me().user_name}/aops/no-code"):
+        """/Workspace/aops/production/<project>/<agent> in the production workspace (admin setup makes the root
+        there and only the aops service principal manages it), else the service principal's home folder in it.
+        Not the project folder: participants can edit what is there, and a production Genie edited is production changed."""
+        project = (self.agent(agent_id) or {}).get("project_id") or "_no_project"
+        for root in (PRODUCTION_ROOT, f"/Workspace/Users/{wc.current_user.me().user_name}/aops/production"):
             try:
-                wc.workspace.mkdirs(f"{root}/{PRODUCTION}")
-                return f"{root}/{PRODUCTION}/{agent_id}"
+                wc.workspace.mkdirs(f"{root}/{project}")
+                return f"{root}/{project}/{agent_id}"
             except Exception as error:
                 if "permission" not in str(error).lower() and "denied" not in str(error).lower():
                     raise

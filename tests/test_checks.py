@@ -101,9 +101,9 @@ def test_code_agent_is_an_agent_bricks_project():
              "agent.toml": b'[agent]\nframework = "openai"\nserver = "agentbricks"\n', "app.yaml": b'command: ["uv", "run", "start-server"]\n',
              "pyproject.toml": b"[project]\nname = 'a'\n", "agent/agent.py": b"agent = None\n", "uv.lock": b""}
     steps = validate.check(files)
-    assert [s["name"] for s in steps] == ["format", "config", "project", "secrets"] and failed_rules(steps) == []
+    assert [s["name"] for s in steps] == ["format", "config", "project", "tools", "secrets"] and failed_rules(steps) == []
     leftovers = validate.check({**{k: v for k, v in files.items() if k != "uv.lock"}, validate.SAMPLE_TOOL: b"def tool(): ..."})
-    assert validate.passed(leftovers) and failed_rules(leftovers) == ["project.lock", "project.sample"]
+    assert validate.passed(leftovers) and failed_rules(leftovers) == ["project.lock", "project.sample", "tools.code_only"]
     broken = validate.check({**files, "agent.toml": b'[agent]\nframework = "crewai"\nserver = "custom"\n'})
     assert "project.agent_toml" in failed_rules(broken) and not validate.passed(broken)
 
@@ -166,3 +166,24 @@ def test_init_writes_the_approvers_into_spec(tmp_path):
     spec = package.front_matter((project.root / "SPEC.md").read_text(encoding="utf-8"))
     assert validate.approvers_of(spec) == ["boss@x.com", "group:leads"]
     assert init.render_spec({"agent_id": "a", "approvers": ["boss@x.com"], "build_type": "skill"}).count("approvers: boss@x.com") == 1
+
+
+def test_policy_spec_fields_and_code_tools_and_models():
+    spec = "---\nagent_id: a\nname: a\nbuild_type: code\ndescription: 계산\nservice_criticality: low\ndata_sensitivity: internal\nowner_group:\n---\n본문\n"
+    toml = (b'[agent]\nserver = "agentbricks"\nframework = "langgraph"\n'
+            b'[[tools]]\nid = "f"\nsource = { kind = "uc_function", function = "main.hr.lookup" }\n'
+            b'[[tools]]\nid = "g"\nauth = "user"\nsource = { kind = "genie_agent", space_id = "abc" }\n'
+            b'[experimental.model_services.default]\nname = "main.hr.llm"\ndefault = "system.ai.claude-sonnet-4-5"\n')
+    files = {"SPEC.md": spec.encode(), "agent.toml": toml, "aops.toml": b"[project]\nname = 'a'\n[agent]\nbuild_type = 'code'\n",
+             "agent/agent.py": b'MODEL = "databricks-gpt-oss-120b"\n', "agent/tools/hr.py": b"def lookup(x):\n    return x\n"}
+    assert [t["kind"] for t in validate.declared_tools(files)] == ["uc_function", "genie_agent"]
+    assert validate.models_of(files) == ["databricks-gpt-oss-120b", "system.ai.claude-sonnet-4-5"]
+    open_policy = {r["id"]: r for r in validate.check_tools(files)["rules"]}
+    assert open_policy["tools.declared"]["passed"] and open_policy["tools.model"]["passed"]
+    assert not open_policy["tools.code_only"]["passed"] and open_policy["tools.code_only"]["level"] == "WARN"
+    strict = validate.check_tools(files, {"code_tools": ["uc_function:main.hr.*"], "code_models": ["system.ai.*"], "code_only_tools": "ERROR"})
+    rules = {r["id"]: r for r in strict["rules"]}
+    assert strict["status"] == "failed" and "genie_agent:abc" in rules["tools.declared"]["message"]
+    assert "databricks-gpt-oss-120b" in rules["tools.model"]["message"] and rules["tools.code_only"]["level"] == "ERROR"
+    fields = validate.policy_spec_rules(validate.spec_of(files), {"spec_required": {"owner_group": None, "data_sensitivity": ["confidential"]}})
+    assert not fields[0]["passed"] and "owner_group" in fields[0]["message"] and "허용 값" in fields[0]["message"]

@@ -22,16 +22,20 @@ import zipfile
 from dataclasses import dataclass
 from typing import Any
 
-from .. import package
+from .. import approval, package
 from .. import validate
 from ..validate import FORBIDDEN_FILES, SECRET_PATTERNS, SKILL_NAME, find_secrets, skill_folders  # noqa: F401 (re-exported)
 from ..hashing import skills_sha256
 from . import code, gate_eval, genie_rules, nocode, review
-from .base import AGENT_ID, CRITICALITY, SENSITIVITY, VERSION_COLUMNS, Caller, ServiceError, clean_note, gate_open_error, now_id
+from .base import AGENT_COLUMNS, AGENT_ID, CRITICALITY, SENSITIVITY, VERSION_COLUMNS, Caller, ServiceError, clean_note, gate_open_error, now_id
 from .progress import Progress
 from .git import GitHub, GitSettings, commit_message, proxy_transport
 from .browse import BrowseMixin
 from .clients import WorkspacesMixin
+from .devapp import DevAppMixin, trace_keys
+from .traces import TracesMixin
+from .monitoring import MonitoringMixin
+from .projects import ProjectsMixin
 from .nocode import NoCodeMixin
 from .userspace import UserSpaceMixin
 from .sql import Sql, loads
@@ -51,6 +55,15 @@ DEFAULT_POLICY = {
     # recorded as an exception. Empty in a real setup; an admin sets it while testing alone.
     "dev_approvers": [],
 }
+# Settings: one for the whole install (where things are, which workspaces, Git, ...). Kept in the policies table as
+# the reserved name "_settings"; a registry from before keeps them in the default policy and they are read from there.
+SETTINGS = "_settings"
+SETTINGS_TTL = 30  # seconds the settings are kept (an admin's change shows within this)
+SETTINGS_KEYS = ("workspaces", "roles", "default_target", "default_prod", "workspace_credentials", "git", "project_root",
+                 "project_catalog", "project_name_pattern", "security_levels", "skill_target", "package_index", "trace",
+                 "finder")
+DEFAULT_SETTINGS = {"security_levels": ["general", "important", "secret"], "skill_target": "auto"}
+POLICY_NAME = re.compile(r"^[a-z][a-z0-9-]{1,30}[a-z0-9]$")  # a named policy ("default" is the organization's)
 # Gate steps shown to the approver that do not reject a request: the content review and the quality evaluation
 ADVISORY = ("review", "evaluate")
 # A passed evaluation is reused for a deploy request only if it has the approver's report (runs before 0.1.0.dev18 have none)
@@ -98,7 +111,7 @@ class Config:
         return self.registry.split(".")[1]
 
 
-class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
+class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMixin, MonitoringMixin, BrowseMixin, WorkspacesMixin):
     def __init__(self, config: Config, workspace: Any = None):
         from databricks.sdk import WorkspaceClient
 
@@ -181,14 +194,111 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
     def _is_owner(self, caller: Caller, agent: dict[str, Any]) -> bool:
         return caller.email == agent["owner"] or bool(agent.get("owner_group") and agent["owner_group"] in caller.groups)
 
+    def _is_collaborator(self, caller: Caller, agent: dict[str, Any]) -> bool:
+        """Register, self-check, evaluate, dev deploy, deploy and archive requests: the owner (and team) and the
+        collaborators of the agent. File editing is every participant's; granting stays with the owner."""
+        people = loads(agent.get("collaborators")) or []
+        return self._is_owner(caller, agent) or caller.email in people
+
+    @staticmethod
+    def _not_from_notebook(caller: Caller, command: str) -> None:
+        """Deploy requests, archive requests and granting are made with a button, not from Genie Code (a notebook)."""
+        if caller.via == "notebook":
+            raise ServiceError(403, "use_the_button", "Genie Code(노트북)에서는 배포 요청·보관 요청·권한 주기를 하지 않습니다. "
+                               "console의 에이전트 화면에서 버튼으로 하세요", command)
+
+    @staticmethod
+    def _not_archived(agent: dict[str, Any] | None, command: str) -> None:
+        if (agent or {}).get("lifecycle") == "archived":
+            raise ServiceError(409, "agent_archived", f"보관한 에이전트입니다 ({agent['agent_id']}). 보관을 풀면 이어 씁니다", command)
+
+    def _no_personal(self, agent: dict[str, Any] | None, spec: dict[str, Any], command: str) -> None:
+        """Personal agents are evaluated on a snapshot of their folder; they are never registered nor deployed."""
+        if (agent or {}).get("scope") == "personal" or (not agent and spec.get("scope") == "personal"):
+            raise ServiceError(409, "personal_agent", "개인용 에이전트는 등록·배포하지 않습니다. 평가는 지금 폴더로 할 수 있고, "
+                               "조직에서 쓰려면 조직용 에이전트를 새로 만들어 내용을 옮기세요", command)
+
+    def _project_open_for(self, caller: Caller, agent: dict[str, Any], version: str | None) -> None:
+        """An archived project takes no new deploy requests. Going back to a version that was in production (a
+        rollback) still works, so a running agent can be brought back to a known state."""
+        if not agent.get("project_id"):
+            return
+        project = self.project(agent["project_id"]) or {}
+        if project.get("status") != "archived":
+            return
+        if version and self.sql.one(f"SELECT 1 AS hit FROM {self.sql.table('deployments')} WHERE agent_id = :a AND version = :v "
+                                    "AND environment = 'production' AND status = 'succeeded' LIMIT 1", {"a": agent["agent_id"], "v": version}):
+            return
+        raise ServiceError(409, "project_archived", f"보관한 프로젝트({agent['project_id']})에는 새 배포 요청을 할 수 없습니다. "
+                           "운영에 나간 적 있는 버전으로 되돌리기는 됩니다", "aops deploy")
+
+    def version_home(self, agent: dict[str, Any] | None, spec: dict[str, Any], caller: Caller) -> str:
+        """Where a version (and later its UC skills) lives: the project schema for a team agent, else the registry."""
+        scope = (agent or {}).get("scope") or spec.get("scope")
+        project = (agent or {}).get("project_id") or (spec.get("project") if scope == "team" else None)
+        if scope == "team" and project:
+            return self.ensure_project(caller, project)["schema_full_name"]
+        return self.config.registry
+
     # ── registry reads ──────────────────────────────────────────────────────
 
-    def policy(self) -> tuple[int, dict[str, Any]]:
-        row = self.sql.one(f"SELECT policy_version, body FROM {self.sql.table('policies')} WHERE status = 'active' "
-                           "ORDER BY policy_version DESC LIMIT 1")
+    def _active_row(self, name: str) -> dict[str, Any] | None:
+        """The active row of one policy name. A registry without the name column has one policy: the default."""
+        try:
+            return self.sql.one(f"SELECT policy_version, body FROM {self.sql.table('policies')} WHERE status = 'active' "
+                                "AND coalesce(name, 'default') = :n ORDER BY policy_version DESC LIMIT 1", {"n": name})
+        except Exception as error:
+            if "name" not in str(error).lower() or name not in ("default", SETTINGS):
+                raise
+            row = self.sql.one(f"SELECT policy_version, body FROM {self.sql.table('policies')} WHERE status = 'active' "
+                               "ORDER BY policy_version DESC LIMIT 1")
+            return None if name == SETTINGS else row
+
+    def settings(self) -> dict[str, Any]:
+        """The install's settings: the `_settings` row over what an older registry kept in its default policy."""
+        cached = self.__dict__.get("_settings")
+        if cached and time.time() - cached[0] < SETTINGS_TTL:
+            return cached[1]
+        legacy = loads((self._active_row("default") or {}).get("body")) or {}
+        row = self._active_row(SETTINGS)
+        body = {**DEFAULT_SETTINGS, **{k: v for k, v in legacy.items() if k in SETTINGS_KEYS}, **(loads((row or {}).get("body")) or {})}
+        self.__dict__["_settings"] = (time.time(), body)
+        return body
+
+    def policy(self, name: str | None = None) -> tuple[int, dict[str, Any]]:
+        """(version, rules) of a named policy; the organization's default when no name is given or it is not there.
+        The rules carry the settings they read (security levels) so a check gets one dict."""
+        name = name or "default"
+        row = self._active_row(name)
+        if not row and name != "default":
+            return self.policy()
+        view = {k: self.settings()[k] for k in ("security_levels",) if k in self.settings()}
         if not row:
-            return 0, dict(DEFAULT_POLICY)
-        return int(row["policy_version"]), {**DEFAULT_POLICY, **loads(row["body"])}
+            return 0, {**DEFAULT_POLICY, **view, "name": "default"}
+        body = {k: v for k, v in (loads(row["body"]) or {}).items() if k not in SETTINGS_KEYS}
+        return int(row["policy_version"]), {**DEFAULT_POLICY, **body, **view, "name": name}
+
+    def policy_at(self, version: int | None) -> dict[str, Any]:
+        """The policy a request or an evaluation was made under (its version), whatever its name."""
+        if not version:
+            return self.policy()[1]
+        row = self.sql.one(f"SELECT * FROM {self.sql.table('policies')} WHERE policy_version = :v", {"v": int(version)})
+        if not row:
+            return self.policy()[1]
+        body = {k: v for k, v in (loads(row["body"]) or {}).items() if k not in SETTINGS_KEYS}
+        return {**DEFAULT_POLICY, **body, "security_levels": self.settings().get("security_levels"), "name": row.get("name") or "default"}
+
+    def policy_name_for(self, agent: dict[str, Any] | None) -> str:
+        """The project's assigned policy; personal agents and projects without one follow the organization's."""
+        project = (agent or {}).get("project_id")
+        if not project or (agent or {}).get("scope") == "personal":
+            return "default"
+        return (self.project(project) or {}).get("policy") or "default"
+
+    def policy_for(self, agent: dict[str, Any] | str | None) -> tuple[int, dict[str, Any]]:
+        if isinstance(agent, str):
+            agent = self.agent(agent)
+        return self.policy(self.policy_name_for(agent))
 
     def agent(self, agent_id: str) -> dict[str, Any] | None:
         return self.sql.one(f"SELECT * FROM {self.sql.table('agents')} WHERE agent_id = :id", {"id": agent_id})
@@ -285,12 +395,23 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
             row["detail"] = loads(row.get("detail")) or {}
         return rows
 
-    def policies(self) -> list[dict[str, Any]]:
+    def policies(self, name: str | None = None) -> list[dict[str, Any]]:
+        """Policy versions, newest first: every name but the settings (or one name)."""
         rows = self.sql.run(f"SELECT * FROM {self.sql.table('policies')} ORDER BY policy_version DESC")
+        out = []
         for row in rows:
+            row["name"] = row.get("name") or "default"
+            if row["name"] == SETTINGS or (name and row["name"] != name):
+                continue
             row["policy_version"] = int(row["policy_version"])
-            row["body"] = {**DEFAULT_POLICY, **(loads(row.get("body")) or {})}
-        return rows
+            row["body"] = {**DEFAULT_POLICY, **{k: v for k, v in (loads(row.get("body")) or {}).items() if k not in SETTINGS_KEYS}}
+            out.append(row)
+        return out
+
+    def policy_names(self) -> list[str]:
+        """The policies there are: "default" first, then the named ones that are active."""
+        names = {r["name"] for r in self.policies() if r["status"] == "active"}
+        return ["default"] + sorted(names - {"default"})
 
     # ── review prompts (the Gate's content review) ──────────────────────────
 
@@ -318,6 +439,12 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
                           "created_at": None})
             out[kind]["checklist"] = review.checklist(out[kind]["body"])
         return out
+
+    def prompt_pieces(self, policy: dict[str, Any], policy_version: int | None, spec: dict[str, Any], kind: str) -> dict[str, dict[str, Any]]:
+        """The pieces the review prompt is made of: the admin's common and kind prompts, and the policy's piece."""
+        pieces = dict(self.active_prompts())
+        pieces["policy"] = review.policy_piece(policy, int(policy_version or 0), spec, kind)
+        return pieces
 
     def review_prompts(self) -> dict[str, Any]:
         rows = self.review_prompt_rows()
@@ -382,29 +509,44 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
         ws = self.caller_workspace(caller)
         return {"user": caller.email, "groups": caller.groups, "roles": roles, "workspace": ws.summary()}
 
-    def set_policy(self, caller: Caller, changes: dict[str, Any]) -> dict[str, Any]:
-        """A new policy version from the console. Workspace admins only; keys that are not changed (Git) stay."""
+    def set_policy(self, caller: Caller, changes: dict[str, Any], name: str = "default") -> dict[str, Any]:
+        """A new version of one policy (the organization's "default", or a named one: a new name makes it). Admins only.
+        Keys that are not changed stay; settings are not policy and are not written here."""
         if not is_admin(caller):
-            raise ServiceError(403, "not_admin", "정책은 워크스페이스 관리자(admins)만 바꿉니다", "aops admin setup --only policy")
-        allowed = {"validation_mode": {"mandatory", "optional", "exempt"}, "approval_mode": {"required", "optional", "auto"}}
-        for key, values in allowed.items():
-            if key in changes and changes[key] not in values:
-                raise ServiceError(400, "bad_policy", f"{key}는 {', '.join(sorted(values))} 중 하나입니다")
-        if "approvers_required" in changes:
-            changes["approvers_required"] = bool(changes["approvers_required"])
-        if "dev_approvers" in changes:
-            changes["dev_approvers"] = dev_approver_list(changes["dev_approvers"])
-        version, current = self.policy()
-        body = {**current, **{k: v for k, v in changes.items() if k in (*allowed, "approver_group", "approvers_required", "dev_approvers")}}
-        if body == current and version:
-            return self.policies()[0]
-        new_version = version + 1
-        self.sql.atomic([
-            (f"UPDATE {self.sql.table('policies')} SET status = 'retired' WHERE status = 'active'", {}),
-            (f"INSERT INTO {self.sql.table('policies')} VALUES (:v, 'active', parse_json(:b), :by, current_timestamp())",
-             {"v": new_version, "b": body, "by": caller.email}),
-        ])
-        return self.policies()[0]
+            raise ServiceError(403, "not_admin", "정책은 관리자만 바꿉니다", "console 관리 → 정책")
+        name = (name or "default").strip()
+        if name != "default" and not POLICY_NAME.match(name):
+            raise ServiceError(400, "bad_policy_name", "정책 이름은 영문 소문자로 시작하고 영문 소문자·숫자·하이픈 3~32자입니다", "console 관리 → 정책")
+        changes = check_policy_changes(changes)
+        version, current = self.policy(name)
+        exists = current.get("name") == name and bool(version)
+        base = {k: v for k, v in current.items() if k not in ("name", "security_levels")} if exists else dict(DEFAULT_POLICY)
+        body = {**base, **changes}
+        if exists and body == base:
+            return self.policies(name)[0]
+        top = max([r["policy_version"] for r in self.policies()] + [version, self._settings_version()])
+        insert = (f"INSERT INTO {self.sql.table('policies')} (policy_version, status, body, created_by, created_at, name) "
+                  "VALUES (:v, 'active', parse_json(:b), :by, current_timestamp(), :n)")
+        statements: list[tuple[str, dict[str, Any]]] = []
+        if name == "default" and not self._active_row(SETTINGS):
+            # a registry from before keeps its settings in the default policy: they move to their own row first
+            legacy = {k: v for k, v in (loads((self._active_row("default") or {}).get("body")) or {}).items() if k in SETTINGS_KEYS}
+            if legacy:
+                top += 1
+                statements.append((insert, {"v": top, "b": legacy, "by": caller.email, "n": SETTINGS}))
+        statements += [
+            (f"UPDATE {self.sql.table('policies')} SET status = 'retired' WHERE status = 'active' AND coalesce(name, 'default') = :n", {"n": name}),
+            (insert, {"v": top + 1, "b": body, "by": caller.email, "n": name}),
+        ]
+        self.sql.atomic(statements)
+        self.__dict__.pop("_settings", None)
+        rows = self.policies(name)
+        return rows[0] if rows else {"name": name, "policy_version": top + 1, "status": "active", "body": body,
+                                     "created_by": caller.email, "created_at": None}
+
+    def _settings_version(self) -> int:
+        row = self._active_row(SETTINGS)
+        return int(row["policy_version"]) if row else 0
 
     def event(self, agent_id: str, version: str | None, kind: str, actor: str, detail: dict[str, Any] | None = None) -> None:
         self.sql.run(*self._event_statement(agent_id, version, kind, actor, detail))
@@ -417,7 +559,15 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
     # ── register ────────────────────────────────────────────────────────────
 
     def register(self, caller: Caller, agent_id: str, data: bytes, version: str | None = None,
-                 bump: str | None = None, source: dict[str, Any] | None = None, note: str | None = None) -> dict[str, Any]:
+                 bump: str | None = None, source: dict[str, Any] | None = None, note: str | None = None,
+                 base_version: str | None = None, confirm_owner: bool = False, dry_run: bool = False) -> dict[str, Any]:
+        """A new version of a team agent.
+
+        `base_version` is the latest version the registering person saw ("" for none): when someone else registered
+        after it, the registration stops so they look again. `dry_run` gives the plan only (the number it would get,
+        the files changed since the last version and a change of owner or approvers) and writes nothing. An owner or
+        approver change in SPEC.md is taken only when the current owner (or an admin) confirms it (`confirm_owner`);
+        from anyone else the version is registered with the registry's values and the change waits for the owner."""
         note = clean_note(note)
         if not AGENT_ID.match(agent_id):
             raise ServiceError(400, "bad_agent_id", "에이전트 이름은 영문 소문자·숫자·하이픈 63자 이하입니다 (첫 글자는 영문 소문자·숫자)", "aops register")
@@ -431,56 +581,89 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
         if spec.get("agent_id", agent_id) != agent_id:
             raise ServiceError(400, "agent_id_mismatch", f"SPEC.md의 agent_id({spec.get('agent_id')})가 {agent_id}와 다릅니다")
         build_type = spec.get("build_type", "skill").replace("-", "_")
-        if build_type not in ("skill", "code"):
-            raise ServiceError(501, "not_implemented", "지금은 스킬 기반·코드 기반 에이전트를 등록합니다 (노코드는 준비 중)", "aops register")
+        if build_type not in ("skill", "code", "no_code"):
+            raise ServiceError(400, "bad_build_type", f"알 수 없는 종류입니다: {build_type}", "aops register")
+        if build_type == "no_code" and not (source or {}).get("dev_space_id"):
+            raise ServiceError(400, "no_code_from_genie", "노코드는 파일을 올려 등록하지 않습니다. aops가 개발용 Genie의 지금 정의를 떠서 등록합니다 "
+                               "(파일 없이 등록을 요청하세요)", "aops register")
         if build_type == "code" and ("agent.toml" not in files or "app.yaml" not in files):
             raise ServiceError(400, "not_agent_bricks", "코드 기반은 Agent Bricks 프로젝트입니다 (agent.toml·app.yaml이 있어야 함)", "aops register")
         sha = package.files_sha256(list(files.items()))
 
         agent = self.agent(agent_id)
-        if agent and not self._is_owner(caller, agent):
-            raise ServiceError(403, "not_owner", "담당자·담당 팀만 새 버전을 등록할 수 있습니다", "aops register")
+        self._no_personal(agent, spec, "aops register")
+        self._not_archived(agent, "aops register")
+        if agent and not self._is_collaborator(caller, agent):
+            raise ServiceError(403, "not_collaborator", "그 에이전트의 담당자·협업자만 새 버전을 등록할 수 있습니다", "aops register")
         if agent and agent.get("build_type") and agent["build_type"] != build_type:
             raise ServiceError(409, "build_type_changed", f"{agent_id}는 {agent['build_type']} 에이전트입니다 (SPEC build_type: {build_type}). "
                                "종류를 바꾸려면 새 이름으로 등록하세요", "aops register")
         existing = self.versions(agent_id)
-        if existing and existing[-1]["source_sha256"] == sha:
-            raise ServiceError(409, "unchanged", f"마지막 버전({existing[-1]['version']})과 내용이 같습니다", "aops register")
+        latest = max(existing, key=lambda v: semver(v["version"])) if existing else None
+        if base_version is not None and (latest["version"] if latest else "") != base_version.strip():
+            raise ServiceError(409, "stale_base", f"등록 화면을 연 뒤 다른 사람이 {latest['version'] if latest else '버전'}을 등록했습니다. "
+                               "바뀐 내용을 다시 보고 등록하세요", "aops register",
+                               data={"latest_version": latest["version"] if latest else None})
+        same = next((v for v in existing if v["source_sha256"] == sha), None)
+        if same and not dry_run:
+            raise ServiceError(409, "unchanged", f"이미 등록된 버전({same['version']})과 내용이 같습니다", "aops register",
+                               data={"version": same["version"]})
+        previous = self._version_files(latest) if latest else None
+        if build_type == "no_code" and not version and not bump and previous is not None:
+            # a no-code version: major when the data sources (tables, metric views) change, else minor
+            bump = "major" if nocode.upgrade(nocode.definition_of(previous), nocode.definition_of(files)) == "major" else "minor"
         new_version = version or next_version([v["version"] for v in existing], bump)
         if any(v["version"] == new_version for v in existing):
             raise ServiceError(409, "version_exists", f"{new_version}은 이미 등록된 버전입니다", "aops register")
+        changed = changed_files(previous, files)
+        change = owner_change(agent, spec)
+        may_confirm = bool(agent) and (self._is_owner(caller, agent) or is_admin(caller))
+        if dry_run:
+            return {"agent_id": agent_id, "build_type": build_type, "latest_version": latest["version"] if latest else None,
+                    "version": new_version, "bump": bump or ("initial" if not existing else "minor"), "unchanged": same["version"] if same else None,
+                    "changed_files": changed, "owner_change": change, "may_confirm_owner": may_confirm, "source_sha256": sha}
+        if change and may_confirm and not confirm_owner:
+            raise ServiceError(409, "owner_change_unconfirmed", "SPEC.md의 담당자나 지정 승인자가 레지스트리와 다릅니다. 바뀐 값을 확인하고 "
+                               "다시 등록하세요 (화면의 확인, CLI는 --confirm-owner)", "aops register", data={"owner_change": change})
+        pending = bool(change) and not (may_confirm and confirm_owner)
+        if pending:  # the registry keeps the confirmed values until the owner takes the change
+            spec_registry = {**spec, "owner": agent["owner"], "approvers": validate.approvers_of(loads(agent.get("spec")) or {})}
+        else:
+            spec_registry = spec
 
-        # 1. the version zip, written once into the agent's own volume
-        self.sql.run(f"CREATE VOLUME IF NOT EXISTS {self.config.registry}.`{agent_id}` "
+        # 1. the version zip, written once into the agent's own volume (the project schema for a team agent)
+        home = self.version_home(agent, spec, caller)
+        self.sql.run(f"CREATE VOLUME IF NOT EXISTS {home}.`{agent_id}` "
                      f"COMMENT 'aops 에이전트 {agent_id}의 버전 zip. 쓰기는 aops 서비스 주체만'")
-        path = f"/Volumes/{self.config.catalog}/{self.config.schema}/{agent_id}/{new_version}.zip"
+        path = "/Volumes/{}/{}/{}/{}.zip".format(*home.split("."), agent_id, new_version)
         self.w.files.upload(path, io.BytesIO(data), overwrite=False)
 
         # 2. skills: hashes and the UC skill each will be. The deploy Job creates the UC skill on the first
         #    deploy, so names that never reach production (templates, renamed skills) never appear in UC.
         skills = skill_folders(files)
         hashes = {alias: package.files_sha256(list(content.items())) for alias, content in skills.items()}
-        published = {alias: f"{self.config.registry}.{uc_skill_id(agent_id, alias)}" for alias in skills}
+        published = {alias: f"{home}.{uc_skill_id(agent_id, alias)}" for alias in skills}
 
         # 3. the registry, in one transaction: an agent row whose columns follow this SPEC, the version,
         #    its skills and the audit line. If it fails, the zip written above is taken back.
         fields = {"name": spec.get("name") or agent_id, "desc": spec.get("description"),
                   "group": spec.get("owner_group") or None, "crit": pick(spec.get("service_criticality"), CRITICALITY, "medium"),
                   "sens": pick(spec.get("data_sensitivity"), SENSITIVITY, "internal"),
-                  "sec": spec.get("security_level") or "general", "spec": spec}
+                  "sec": spec.get("security_level") or "general", "spec": spec_registry}
         statements: list[tuple[str, dict[str, Any]]] = []
         if not agent:
             statements.append((
-                f"INSERT INTO {self.sql.table('agents')} VALUES (:id, :name, :desc, :type, :owner, :group, :crit, :sens, :sec, "
-                "'registered', parse_json(:spec), :by, current_timestamp(), current_timestamp())",
-                {**fields, "id": agent_id, "type": build_type, "owner": spec.get("owner") or caller.email, "by": caller.email}))
+                f"INSERT INTO {self.sql.table('agents')} {AGENT_COLUMNS} VALUES (:id, :name, :desc, :type, :owner, :group, :crit, :sens, :sec, "
+                "'registered', parse_json(:spec), :by, current_timestamp(), current_timestamp(), :project, :scope, from_json(:collab, 'array<string>'))",
+                {**fields, "id": agent_id, "type": build_type, "owner": spec.get("owner") or caller.email, "by": caller.email,
+                 **self.agent_placement(spec, caller)}))
         else:
             # The owner changes only when the SPEC names one; an empty owner keeps the current owner.
             statements.append((
                 f"UPDATE {self.sql.table('agents')} SET name = :name, description = :desc, owner = coalesce(:owner, owner), "
                 "owner_group = :group, service_criticality = :crit, data_sensitivity = :sens, security_level = :sec, "
                 "spec = parse_json(:spec), updated_at = current_timestamp() WHERE agent_id = :id",
-                {**fields, "id": agent_id, "owner": spec.get("owner") or None}))
+                {**fields, "id": agent_id, "owner": None if pending else spec.get("owner") or None}))
         harness = re.search(r'harness\s*=\s*"(\w+)"', files["aops.toml"].decode("utf-8"))
         statements.append((
             f"INSERT INTO {self.sql.table('agent_versions')} {VERSION_COLUMNS} VALUES (:id, :v, 'registered', :sha, :path, :size, :skills, "
@@ -492,7 +675,12 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
                                {"id": agent_id, "v": new_version, "alias": alias, "uc": uc_name, "sha": hashes[alias],
                                 "src": f"agent/skills/{alias}"}))
         statements.append(self._event_statement(agent_id, new_version, "register", caller.email,
-                                                {"artifact_path": path, "skills": published, "first": not existing, "note": note, **(source or {})}))
+                                                {"artifact_path": path, "skills": published, "first": not existing, "note": note,
+                                                 "base_version": latest["version"] if latest else None, "changed_files": changed,
+                                                 **(source or {})}))
+        if change:
+            statements.append(self._event_statement(agent_id, new_version, "owner_change", caller.email,
+                                                    {**change, "status": "pending" if pending else "confirmed"}))
         try:
             self.sql.atomic(statements)
         except Exception:
@@ -502,13 +690,66 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
                 pass
             raise
         self.set_version_note(agent_id, new_version, note)
-        result = {**self.version(agent_id, new_version), "skills": self.version_skills(agent_id, new_version)}
+        result = {**self.version(agent_id, new_version), "skills": self.version_skills(agent_id, new_version),
+                  "changed_files": changed, "owner_change": {**change, "status": "pending" if pending else "confirmed"} if change else None}
         # 4. Git mirror (when the policy has one): never fails the registration
         synced = self.sync_git(agent_id, caller.email, known={new_version: files})
         if synced is not None:
             records, error = synced
             result["git"] = records.get(new_version) or {"status": "failed", "error": error}
         return result
+
+    def register_no_code(self, caller: Caller, agent_id: str, version: str | None = None, bump: str | None = None,
+                         note: str | None = None, base_version: str | None = None, confirm_owner: bool = False,
+                         dry_run: bool = False) -> dict[str, Any]:
+        """A no-code version: SPEC.md and the dev Genie's definition now, as JSON in a zip like the other kinds."""
+        agent = self._agent_or_404(agent_id)
+        if agent.get("build_type") != "no_code":
+            raise ServiceError(400, "not_no_code", f"{agent_id}는 노코드 에이전트가 아닙니다. 폴더나 zip으로 등록하세요", "aops register")
+        snap = self.no_code_snapshot(agent)
+        data = package.build_entries([(rel, content, 0o644) for rel, content in sorted(snap["files"].items())]).data
+        return self.register(caller, agent_id, data, version, bump, note=note, base_version=base_version, confirm_owner=confirm_owner,
+                             dry_run=dry_run, source={"dev_space_id": snap["genie"]["dev_space_id"], "snapshot_path": snap["path"],
+                                     "diff": nocode.diff(snap["previous"], snap["definition"])})
+
+    def _version_files(self, row: dict[str, Any]) -> dict[str, bytes] | None:
+        """The files of a registered version (None when its zip cannot be read)."""
+        try:
+            return package.read(self.w.files.download(row["artifact_path"]).contents.read())
+        except Exception:
+            return None
+
+    def owner_change_pending(self, agent_id: str) -> dict[str, Any] | None:
+        """The owner or approver change from a registration that waits for the current owner, if any."""
+        row = self.sql.one(f"SELECT version, actor, detail FROM {self.sql.table('agent_events')} WHERE agent_id = :a "
+                           "AND event_type = 'owner_change' ORDER BY at DESC LIMIT 1", {"a": agent_id})
+        detail = loads(row.get("detail")) if row else None
+        if not detail or detail.get("status") != "pending":
+            return None
+        return {**detail, "version": row.get("version"), "proposed_by": row.get("actor")}
+
+    def confirm_owner_change(self, caller: Caller, agent_id: str, accept: bool = True) -> dict[str, Any]:
+        """The current owner (or an admin when the owner has left) takes or declines the waiting change."""
+        agent = self._agent_or_404(agent_id)
+        if not (self._is_owner(caller, agent) or is_admin(caller)):
+            raise ServiceError(403, "not_owner", "지금 담당자나 관리자만 담당자·승인자 변경을 확인합니다", "aops owner-change")
+        change = self.owner_change_pending(agent_id)
+        if not change:
+            raise ServiceError(409, "nothing_pending", "확인을 기다리는 담당자·승인자 변경이 없습니다", "aops owner-change")
+        statements: list[tuple[str, dict[str, Any]]] = []
+        if accept:
+            spec = loads(agent.get("spec")) or {}
+            if "owner" in change:
+                spec["owner"] = change["owner"]["after"]
+            if "approvers" in change:
+                spec["approvers"] = change["approvers"]["after"]
+            statements.append((f"UPDATE {self.sql.table('agents')} SET owner = :o, spec = parse_json(:spec), updated_at = current_timestamp() "
+                               "WHERE agent_id = :a", {"a": agent_id, "o": spec.get("owner") or agent["owner"], "spec": spec}))
+        statements.append(self._event_statement(agent_id, change.get("version"), "owner_change", caller.email,
+                                                {k: change[k] for k in ("owner", "approvers") if k in change}
+                                                | {"status": "confirmed" if accept else "declined"}))
+        self.sql.atomic(statements)
+        return {**(self.agent(agent_id) or {}), "owner_change": {**change, "status": "confirmed" if accept else "declined"}}
 
     def set_version_note(self, agent_id: str, version: str, note: str | None) -> None:
         """The registration note on the version row. Apart from the registration (whose record has it too): a registry
@@ -524,7 +765,7 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
     # ── Git mirror (optional) ───────────────────────────────────────────────
 
     def _github(self) -> GitHub | None:
-        settings = GitSettings.from_policy(self.policy()[1])
+        settings = GitSettings.from_policy(self.settings())
         return GitHub(settings, proxy_transport(self.w, settings.connection)) if settings else None
 
     def git_records(self, agent_id: str) -> dict[str, dict[str, Any]]:
@@ -670,11 +911,11 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
         version, or (no-code) the dev Genie as it is. Nothing is recorded; a deploy request does not look at it."""
         agent = self.agent(agent_id)
         if agent and agent.get("build_type") == "no_code":
-            if not self._is_owner(caller, agent):
-                raise ServiceError(403, "not_owner", "담당자·담당 팀만 개발용 Genie를 점검할 수 있습니다", "aops validate")
+            if not self._is_collaborator(caller, agent):
+                raise ServiceError(403, "not_collaborator", "담당자·협업자만 개발용 Genie를 점검할 수 있습니다", "aops validate")
             genie = self.genie_agent(agent_id) or {}
             files = nocode.bundle(agent_id, self._folder_spec(genie, agent), self._dev_definition(genie))
-            steps = nocode.check_steps(files, self.policy()[1], self.principal_exists)
+            steps = nocode.check_steps(files, self.policy_for(agent)[1], self.principal_exists)
             source = f"개발용 Genie {genie.get('dev_space_id')} (지금 정의와 폴더의 SPEC.md)"
         else:
             if data is not None:
@@ -689,12 +930,12 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
             else:
                 if not agent:
                     raise ServiceError(404, "not_found", f"등록된 에이전트가 아닙니다: {agent_id}. 폴더·zip을 보내 점검하세요", "aops validate")
-                if not self._is_owner(caller, agent):
-                    raise ServiceError(403, "not_owner", "등록된 버전은 담당자·담당 팀만 점검할 수 있습니다", "aops validate")
+                if not self._is_collaborator(caller, agent):
+                    raise ServiceError(403, "not_collaborator", "등록된 버전은 담당자·협업자만 점검할 수 있습니다", "aops validate")
                 target = self._version_or_latest(agent_id, version)
                 files = package.read(self.w.files.download(target["artifact_path"]).contents.read())
                 source = f"등록 버전 {target['version']}"
-            steps = check_agent(files, self.policy()[1], self.principal_exists)
+            steps = check_agent(files, self.policy_for(agent)[1], self.principal_exists)
         spec = package.front_matter(files.get("SPEC.md", b"").decode("utf-8", "replace"))
         return {"agent_id": agent_id, "build_type": (agent or {}).get("build_type") or str(spec.get("build_type") or "skill").replace("-", "_"),
                 "source": source, "status": "passed" if all(s["status"] != "failed" for s in steps) else "failed",
@@ -702,20 +943,40 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
 
     # ── evaluate: the Gate (recorded; a deploy request needs a passed one) ───
 
-    def start_evaluation(self, caller: Caller, agent_id: str, version: str | None = None) -> dict[str, Any]:
+    def start_evaluation(self, caller: Caller, agent_id: str, version: str | None = None,
+                         workspace_path: str | None = None) -> dict[str, Any]:
         agent = self._agent_or_404(agent_id)
-        if not self._is_owner(caller, agent):
-            raise ServiceError(403, "not_owner", "담당자·담당 팀만 평가를 요청할 수 있습니다", "aops evaluate")
+        if not self._is_collaborator(caller, agent):
+            raise ServiceError(403, "not_collaborator", "담당자·협업자만 평가를 요청할 수 있습니다", "aops evaluate")
         if agent.get("build_type") == "no_code" and not version:  # the dev definition, snapshotted now
             snap = self.no_code_snapshot(agent)
             label = snap["same"]["version"] if snap["same"] else snap["proposed"]
             return self._start_run(caller, agent_id, label, snap["sha"])
+        if agent.get("scope") == "personal":  # never registered: a snapshot of the folder now, kept with its result
+            return self._start_run(caller, agent_id, "snapshot", self.folder_snapshot(caller, agent, workspace_path))
         target = self._version_or_latest(agent_id, version)
         return self._start_run(caller, agent_id, target["version"], target["source_sha256"])
 
+    def folder_snapshot(self, caller: Caller, agent: dict[str, Any], workspace_path: str | None = None) -> str:
+        """The agent folder now, as a zip written once to the registry volume (checks/<sha>.zip). Its hash."""
+        path = workspace_path or (self.agent_workspace(agent["agent_id"]) or {}).get("workspace_path")
+        if not path:
+            raise ServiceError(409, "no_folder", "개인용 에이전트의 폴더를 모릅니다. 폴더 경로를 함께 보내세요", "aops evaluate")
+        found, _ = self.read_workspace_folder(caller, path, agent["agent_id"])
+        data = package.build_entries([(rel, content, 0o644) for rel, content in found]).data
+        sha = package.files_sha256(list(package.read(data).items()))
+        self.sql.run(f"CREATE VOLUME IF NOT EXISTS {self.config.registry}.`{agent['agent_id']}` "
+                     f"COMMENT 'aops 에이전트 {agent['agent_id']}의 평가 스냅샷. 쓰기는 aops 서비스 주체만'")
+        try:
+            self.w.files.upload(nocode.snapshot_path(self.config.registry, agent["agent_id"], sha), io.BytesIO(data), overwrite=False)
+        except Exception as error:
+            if "exist" not in str(error).lower():
+                raise  # the same snapshot was taken before: same name, same content
+        return sha
+
     def _start_run(self, caller: Caller, agent_id: str, version: str, sha: str) -> dict[str, Any]:
-        """An evaluate Job run on the content with this hash (a registered version, or a no-code snapshot)."""
-        policy_version, _ = self.policy()
+        """An evaluate Job run on the content with this hash (a registered version, or a snapshot), under the agent's policy."""
+        policy_version, _ = self.policy_for(agent_id)
         run_id = now_id()
         self.sql.run(
             f"INSERT INTO {self.sql.table('validation_runs')} VALUES (:r, :a, :v, :sha, :p, 'job', 'queued', NULL, NULL, NULL, NULL, "
@@ -817,7 +1078,7 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
             files = package.read(data)
             report["files"] = sorted(files)
             spec = package.front_matter(files.get("SPEC.md", b"").decode("utf-8", "replace"))
-            _, policy = self.policy()
+            policy = self.policy_at(run.get("policy_version"))  # the policy the run was started under
             stale = benchmarked = False
             kind = agent.get("build_type") or validate.kind_of(files)
             progress.kind(kind)
@@ -835,7 +1096,8 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
                 # If it cannot run, the approver is told so; the request is not rejected for it (and not auto-approved).
                 progress.begin("review", "내용 검토를 시작합니다 (모델이 도구로 모든 파일을 읽음)")
                 try:
-                    checks["review"] = review.review(self.w, files, kind, self.active_prompts(), policy, run["agent_id"],
+                    checks["review"] = review.review(self.w, files, kind, self.prompt_pieces(policy, run.get("policy_version"), spec, kind),
+                                                     policy, run["agent_id"],
                                                      on_event=progress.review_event)
                     steps.append(review.step(checks["review"]))
                     progress.end("review", {"pass": "done", "warn": "warned"}.get(checks["review"]["verdict"], "failed"),
@@ -863,6 +1125,7 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
                         steps.append({"name": "evaluate", "status": "skipped",
                                       "detail": "개발용 Genie가 지금 이 버전과 달라 벤치마크를 돌리지 않았습니다 (이 버전이 운영에 나갈 때의 평가를 따릅니다)"})
                 elif kind == "code":
+                    steps.append(self.tool_access_step(files, spec))
                     steps.append(gate_eval.skipped_for_code())
                 else:
                     progress.begin("evaluate", "평가셋 채점을 시작합니다")
@@ -912,6 +1175,29 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
 
     run_validation = run_evaluation  # the Job of servers before 0.1.0.dev16 calls it by this name
 
+    def tool_access_step(self, files: dict[str, bytes], spec: dict[str, Any]) -> dict[str, Any]:
+        """`tools_access` (code): each declared tool the app runs as itself (`auth = "app"`) is there in the production
+        workspace, so the production deploy can grant it to the app. A deploy that cannot grant one fails; this finds it first."""
+        tools = [t for t in validate.declared_tools(files) if t["auth"] == "app" and t["kind"] in ("uc_function", "genie_agent")]
+        if not tools:
+            return {"name": "tools_access", "status": "passed", "detail": "앱 권한으로 쓰는 선언 도구가 없습니다"}
+        try:
+            wc = self.client(self.target_of(spec, "code"))
+        except ServiceError as error:
+            return {"name": "tools_access", "status": "failed", "detail": f"운영 워크스페이스를 정하지 못했습니다: {error.message}"}
+        missing = []
+        for tool in tools:
+            try:
+                if tool["kind"] == "uc_function":
+                    wc.functions.get(tool["target"])
+                else:
+                    wc.genie.get_space(tool["target"])
+            except Exception as error:
+                missing.append(f"{tool['kind']}:{tool['target']} ({type(error).__name__})")
+        return {"name": "tools_access", "status": "failed" if missing else "passed",
+                "detail": ("운영 반영이 앱에 줄 수 없는 도구: " + ", ".join(missing)) if missing
+                else f"선언 도구 {len(tools)}개를 aops 서비스 주체가 운영 워크스페이스에서 찾았습니다 (운영 반영 때 앱에 권한을 줌)"}
+
     def _eval_baseline(self, agent_id: str) -> dict[str, str] | None:
         """The production version's evaluation results (question → assessment). None when nothing is in production."""
         production = self.production(agent_id)
@@ -928,9 +1214,13 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
     # ── deploy ──────────────────────────────────────────────────────────────
 
     def request_deploy(self, caller: Caller, agent_id: str, version: str | None = None, reason: str | None = None) -> dict[str, Any]:
+        self._not_from_notebook(caller, "aops deploy")
         agent = self._agent_or_404(agent_id)
-        if not self._is_owner(caller, agent):
-            raise ServiceError(403, "not_owner", "담당자·담당 팀만 배포를 요청할 수 있습니다", "aops deploy")
+        self._not_archived(agent, "aops deploy")
+        if not self._is_collaborator(caller, agent):
+            raise ServiceError(403, "not_collaborator", "담당자·협업자만 배포를 요청할 수 있습니다", "aops deploy")
+        self._no_personal(agent, {}, "aops deploy")
+        self._project_open_for(caller, agent, version)
         if agent.get("build_type") == "no_code" and not version:
             return self.request_no_code_deploy(caller, agent, reason)  # the dev definition, snapshotted now
         target = self._version_or_latest(agent_id, version)
@@ -939,23 +1229,26 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
             return self.advance(open_gate["gate_id"])  # the same request again: keep following it
         if open_gate:
             raise gate_open_error(open_gate)
-        policy_version, policy = self.policy()
-        approvers = validate.approvers_of(loads(target.get("spec")) or {})
+        policy_version, policy = self.policy_for(agent)
+        approvers = validate.approvers_of(loads(agent.get("spec")) or loads(target.get("spec")) or {})  # the registry's, confirmed by the owner
         self.check_someone_approves(caller, approvers, policy)
         place = self.target_of(loads(target.get("spec")) or {}, agent.get("build_type") or "skill")
         self.registry_ready()  # with workspaces the deploy writes where production is (a skill too: none)
         production = self.production(agent_id)
         upgrade = upgrade_type(production["current_version"] if production else None, target["version"])
+        plan = approval.plan(policy, {**(loads(target.get("spec")) or {}), **{k: v for k, v in (loads(agent.get("spec")) or {}).items()
+                                                                              if k in ("owner", "approvers")}}, approvers)
         gate_id = now_id()
         self.sql.run(
-            f"INSERT INTO {self.sql.table('release_gates')} VALUES (:g, :a, :v, :by, :why, current_timestamp(), :up, :p, :vm, NULL, "
-            ":am, :ch, :n, NULL, NULL, 'validating', NULL, NULL, current_timestamp())",
+            f"INSERT INTO {self.sql.table('release_gates')} (gate_id, agent_id, version, requester, reason, requested_at, upgrade_type, policy_version, validation_policy_mode, validation_run_id, approval_mode, approval_channel, required_approvals, itsm_ticket_id, itsm_ticket_url, decision, decision_reason, deployment_id, updated_at, action) VALUES (:g, :a, :v, :by, :why, current_timestamp(), :up, :p, :vm, NULL, "
+            ":am, :ch, :n, NULL, NULL, 'validating', NULL, NULL, current_timestamp(), 'deploy')",
             {"g": gate_id, "a": agent_id, "v": target["version"], "by": caller.email, "why": reason, "up": upgrade,
-             "p": policy_version, "vm": policy["validation_mode"], "am": policy["approval_mode"],
-             "ch": policy["approval_channel"], "n": int(policy["required_approvals"])},
+             "p": policy_version, "vm": policy["validation_mode"], "am": "auto" if plan["auto"] else policy["approval_mode"],
+             "ch": policy["approval_channel"], "n": approval.seats(plan["slots"])},
         )
         self.event(agent_id, target["version"], "gate_requested", caller.email,
-                   {"gate_id": gate_id, "upgrade_type": upgrade, "approvers": approvers, **self.target_detail(place)})
+                   {"gate_id": gate_id, "upgrade_type": upgrade, "approvers": approvers, "plan": plan, "policy": policy.get("name"),
+                    **self.target_detail(place)})
 
         passed = self._passed_evaluation(agent_id, target["version"], policy_version)
         if policy["validation_mode"] == "exempt" or passed:
@@ -975,15 +1268,23 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
             "OR (g.decision = 'approved' AND (d.status IS NULL OR d.status = 'running')))", {"a": agent_id})
 
     def _passed_evaluation(self, agent_id: str, version: str, policy_version: int) -> dict[str, Any] | None:
+        """A passed evaluation of the same content under the same policy version and the same admin prompts."""
         target = self.version(agent_id, version)
         if not target:
             return None
-        # by content, not only by number: a no-code version number is only proposed until it is deployed
-        return self.sql.one(f"SELECT validation_run_id FROM {self.sql.table('validation_runs')} WHERE agent_id = :a AND version = :v "
-                            "AND source_sha256 = :sha AND policy_version = :p AND status = 'passed' AND mode = 'job' "
-                            f"{WITH_REVIEW} "
-                            "ORDER BY started_at DESC LIMIT 1",
+        # by content, not only by number
+        rows = self.sql.run(f"SELECT validation_run_id, to_json(checks:review:prompts) AS prompts FROM {self.sql.table('validation_runs')} "
+                            "WHERE agent_id = :a AND version = :v AND source_sha256 = :sha AND policy_version = :p AND status = 'passed' "
+                            f"AND mode = 'job' {WITH_REVIEW} ORDER BY started_at DESC LIMIT 5",
                             {"a": agent_id, "v": version, "sha": target["source_sha256"], "p": policy_version})
+        if not rows:
+            return None
+        now = {k: v["version"] for k, v in self.active_prompts().items()}
+        for row in rows:
+            used = loads(row.get("prompts")) or {}
+            if all(now.get(k) == v for k, v in used.items() if k != "policy"):
+                return row
+        return None
 
     def _follow(self, gate_id: str, timeout: int = 1800) -> None:
         """Background: move the gate on when its validation ends. advance() is also called on every read."""
@@ -1018,21 +1319,19 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
     def _after_gate(self, gate_id: str, run_id: str | None, failed: str | None = None) -> None:
         gate = self.gate(gate_id)
         flagged = None if failed else self._flagged(run_id)
-        named = gate.get("approvers") or []
-        # a failed check, a review or quality finding, or named approvers: a person decides
+        plan = self.gate_plan(gate)
+        # a failed check or a review or quality finding: a person decides; otherwise the plan (rules, named approvers)
         if failed or flagged:
             approve, why = False, failed or flagged
-        elif named:
-            approve, why = False, f"지정 승인자 승인 필요: {', '.join(named)} (리포트를 보고 승인)"
         else:
-            approve, why = self._auto_approval(gate)
+            approve, why = plan["auto"], plan["why"]
         moved = self.sql.update(f"UPDATE {self.sql.table('release_gates')} SET decision = 'pending_approval', validation_run_id = :r, "
                                 "decision_reason = :why, updated_at = current_timestamp() WHERE gate_id = :g AND decision = 'validating'",
                                 {"g": gate_id, "r": run_id, "why": None if approve else why})
         if not moved or not approve:
             return
-        self.sql.run(f"INSERT INTO {self.sql.table('approvals')} VALUES (:id, :g, 'policy:auto', 'approve', :c, "
-                     "'policy', current_timestamp())", {"id": now_id(), "g": gate_id, "c": why})
+        self.sql.run(f"INSERT INTO {self.sql.table('approvals')} (approval_id, gate_id, approver, decision, comment, channel, decided_at, slot) VALUES (:id, :g, 'policy:auto', 'approve', :c, "
+                     "'policy', current_timestamp(), NULL)", {"id": now_id(), "g": gate_id, "c": why})
         self._approved(gate, "policy:auto")
 
     def _flagged(self, run_id: str | None) -> str | None:
@@ -1053,20 +1352,38 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
         return "승인자 판단 필요: " + ", ".join(parts) + " (리포트 확인)" if parts else None
 
     def _auto_approval(self, gate: dict[str, Any]) -> tuple[bool, str | None]:
-        """Whether the policy approves this request by itself, and why (or why a person has to)."""
-        if gate["approval_mode"] == "auto":
-            return True, "정책의 자동 승인"
-        if gate["approval_mode"] != "optional":
-            return False, None
-        # A no-code request has no version row yet: the agent's SPEC from its last deploy (or creation) decides
-        row = self.version(gate["agent_id"], gate["version"]) or self.agent(gate["agent_id"]) or {}
-        spec = loads(row.get("spec")) or {}
-        crit = pick(spec.get("service_criticality"), CRITICALITY, "medium")
-        sens = pick(spec.get("data_sensitivity"), SENSITIVITY, "internal")
-        values = f"중요도 {crit}, 민감도 {sens}"
-        if crit == "low" and sens in ("public", "internal"):
-            return True, f"정책의 자동 승인 (approval optional: {values})"
-        return False, f"승인자 필요 (approval optional: {values}. 자동 승인은 중요도 low이고 민감도 public·internal일 때)"
+        """Whether the request needs no person, and why (from its approval plan)."""
+        plan = self.gate_plan(gate)
+        return plan["auto"], plan["why"] if plan["auto"] or plan["slots"] else None
+
+    def gate_plan(self, gate: dict[str, Any]) -> dict[str, Any]:
+        """Who must approve this request: the plan made when it was requested, or (a request from before plans)
+        the policy's defaults then. A request whose plan needs nobody but that waits for a person (a finding) takes
+        one approver of the policy's group (or anyone allowed)."""
+        record = self.gate_record(gate["gate_id"]) if "plan" not in gate else {"plan": gate["plan"]}
+        plan = record.get("plan")
+        if not plan:
+            policy = self.policy_at(gate.get("policy_version"))
+            row = self.version(gate["agent_id"], gate["version"]) or self.agent(gate["agent_id"]) or {}
+            plan = approval.plan({**policy, "approval_mode": gate.get("approval_mode") or policy.get("approval_mode"),
+                                  "required_approvals": gate.get("required_approvals") or 1, "approval_rules": []},
+                                 loads(row.get("spec")) or {}, gate.get("approvers") or [])
+        if not plan["slots"] and gate.get("decision") == "pending_approval":
+            group = (self.policy_at(gate.get("policy_version")).get("approver_group") or "").strip() or None
+            plan = {**plan, "slots": [{"id": "open", "open": True, "group": group, "count": 1}]}
+        return plan
+
+    def filled_seats(self, gate_id: str) -> dict[str, int]:
+        """Approvals so far, per slot (an approval from before slots fills the open one)."""
+        try:
+            rows = self.sql.run(f"SELECT coalesce(slot, 'open') AS slot, count(DISTINCT approver) AS n FROM {self.sql.table('approvals')} "
+                                "WHERE gate_id = :g AND decision = 'approve' AND approver <> 'policy:auto' GROUP BY 1", {"g": gate_id})
+        except Exception as error:
+            if "slot" not in str(error).lower():
+                raise
+            rows = self.sql.run(f"SELECT 'open' AS slot, count(DISTINCT approver) AS n FROM {self.sql.table('approvals')} "
+                                "WHERE gate_id = :g AND decision = 'approve'", {"g": gate_id})
+        return {r["slot"]: int(r["n"]) for r in rows}
 
     def gates(self, caller: Caller, decision: str | None = None, mine: bool = False, to_approve: bool = False,
               agent_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
@@ -1095,7 +1412,7 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
             f"LEFT JOIN {self.sql.table('deployments')} d ON d.deployment_id = g.deployment_id {where} "
             f"ORDER BY g.requested_at DESC LIMIT {int(limit)}", params)
         if rows:  # each request's named approvers (from its gate_requested record)
-            named = self.sql.run(f"SELECT detail:gate_id::string AS gate_id, to_json(detail:approvers) AS approvers, "
+            named = self.sql.run(f"SELECT detail:gate_id::string AS gate_id, to_json(detail:approvers) AS approvers, to_json(detail:plan) AS plan, "
                                  f"detail:target_workspace::string AS target_workspace FROM {self.sql.table('agent_events')} "
                                  "WHERE event_type = 'gate_requested' AND detail:gate_id::string IN ("
                                  + ", ".join(f":g{i}" for i in range(len(rows))) + ")", {f"g{i}": r["gate_id"] for i, r in enumerate(rows)})
@@ -1104,29 +1421,36 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
                 record = by_gate.get(row["gate_id"]) or {}
                 row["approvers"] = loads(record.get("approvers")) or []
                 row["target_workspace"] = record.get("target_workspace")
+                row["plan"] = loads(record.get("plan"))
         if to_approve:
-            _, policy = self.policy()
-            dev = self._dev_approver(caller, policy)
-            rows = [r for r in rows if dev or (r["requester"] != caller.email and self._is_approver(caller, r, policy))]
+            rows = [r for r in rows if self.can_approve(caller, {**r, "decision": "pending_approval"})]
         return rows[:cut]
 
     def _check_approver(self, caller: Caller, gate: dict[str, Any], action: str) -> None:
         if gate["decision"] != "pending_approval":
             raise ServiceError(409, "not_pending", f"승인 대기 중인 요청이 아닙니다 ({gate['decision']})", f"aops {action}")
-        _, policy = self.policy()
+        policy = self.policy_at(gate.get("policy_version"))
         if self._dev_approver(caller, policy):
             return  # the development exception (policy dev_approvers): recorded as such on approval
-        if caller.email == gate["requester"]:
-            hint = "요청자 본인은 승인할 수 없습니다" if action == "approve" else "요청자 본인은 반려 대신 aops deploy --cancel로 취소합니다"
+        problem = self._separation(caller, gate, policy)
+        if problem == "self":
+            hint = "요청자 본인은 승인할 수 없습니다 (정책의 직무 분리)" if action == "approve" else "요청자 본인은 반려 대신 aops deploy --cancel로 취소합니다"
             raise ServiceError(403, "self_approval", hint, f"aops {action}")
+        if problem == "team":
+            raise ServiceError(403, "same_team", "이 정책은 담당자·담당 팀·협업자의 승인을 받지 않습니다 (직무 분리: 담당 팀 승인 금지)", f"aops {action}")
         if not self._is_approver(caller, gate, policy):
-            who = ", ".join(gate.get("approvers") or []) or f"승인 그룹 {policy['approver_group']}"
-            raise ServiceError(403, "not_approver", f"이 요청은 지정 승인자({who})만 승인·반려할 수 있습니다", f"aops {action}")
+            plan = self.gate_plan(gate)
+            raise ServiceError(403, "not_approver", f"이 요청의 승인자가 아닙니다. 필요한 승인: {plan['why']}", f"aops {action}")
+
+    def _separation(self, caller: Caller, gate: dict[str, Any], policy: dict[str, Any]) -> str | None:
+        agent = self.agent(gate["agent_id"]) or {}
+        return approval.separation_problem(policy.get("separation"), caller.email, caller.groups, gate["requester"], agent,
+                                           loads(agent.get("collaborators")) or [])
 
     def reject(self, caller: Caller, gate_id: str, reason: str) -> dict[str, Any]:
         gate = self.gate(gate_id)
         self._check_approver(caller, gate, "reject")
-        self.sql.run(f"INSERT INTO {self.sql.table('approvals')} VALUES (:id, :g, :by, 'reject', :c, 'console', current_timestamp())",
+        self.sql.run(f"INSERT INTO {self.sql.table('approvals')} (approval_id, gate_id, approver, decision, comment, channel, decided_at, slot) VALUES (:id, :g, :by, 'reject', :c, 'console', current_timestamp(), NULL)",
                      {"id": now_id(), "g": gate_id, "by": caller.email, "c": reason})
         if self.sql.update(f"UPDATE {self.sql.table('release_gates')} SET decision = 'rejected', decision_reason = :why, "
                            "updated_at = current_timestamp() WHERE gate_id = :g AND decision = 'pending_approval'",
@@ -1136,8 +1460,8 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
 
     def cancel(self, caller: Caller, gate_id: str) -> dict[str, Any]:
         gate = self.gate(gate_id)
-        if caller.email != gate["requester"] and not self._is_owner(caller, self._agent_or_404(gate["agent_id"])):
-            raise ServiceError(403, "not_owner", "요청자나 담당자·담당 팀만 취소할 수 있습니다", "aops deploy --cancel")
+        if caller.email != gate["requester"] and not self._is_collaborator(caller, self._agent_or_404(gate["agent_id"])):
+            raise ServiceError(403, "not_collaborator", "요청자나 담당자·협업자만 취소할 수 있습니다", "aops deploy --cancel")
         if gate["decision"] not in ("validating", "pending_approval"):
             raise ServiceError(409, "not_open", f"취소할 수 없는 상태입니다 ({gate['decision']}). 운영 반영 뒤에는 이전 버전을 deploy해 되돌립니다",
                                "aops deploy --cancel")
@@ -1158,16 +1482,28 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
                         {"g": gate_id, "by": caller.email}):
             raise ServiceError(409, "already_approved", "이미 승인했습니다. 필요한 승인 수는 서로 다른 승인자로 채웁니다", "aops approve")
         exception = self.approval_exception(caller, gate)
-        note = (f"[개발 예외 승인: 정책 dev_approvers{', 본인 요청' if caller.email == gate['requester'] else ', 지정 승인자 아님'}] " if exception else "") + (comment or "")
-        self.sql.run(f"INSERT INTO {self.sql.table('approvals')} VALUES (:id, :g, :by, 'approve', :c, 'console', current_timestamp())",
-                     {"id": now_id(), "g": gate_id, "by": caller.email, "c": note or None})
-        approved = self.sql.one(f"SELECT count(DISTINCT approver) AS n FROM {self.sql.table('approvals')} WHERE gate_id = :g AND decision = 'approve'",
-                                {"g": gate_id})
-        if int(approved["n"]) >= int(gate["required_approvals"]):
-            self._approved(gate, caller.email, "dev_approver" if exception else None)
+        plan, filled = self.gate_plan(gate), self.filled_seats(gate_id)
+        seat = approval.open_seat(plan["slots"], filled, caller.email, caller.groups, gate.get("approvers") or [])
+        if seat is None and exception:  # the development exception fills what is left
+            seat = next((s["id"] for s in plan["slots"] if filled.get(s["id"], 0) < s["count"]), "open")
+        own = caller.email.lower() == gate["requester"].lower()
+        note = ((f"[개발 예외 승인: 정책 dev_approvers{', 본인 요청' if own else ', 지정 승인자 아님'}] " if exception
+                 else "[본인 승인: 정책이 허용] " if own else "") + (comment or ""))
+        self.sql.run(f"INSERT INTO {self.sql.table('approvals')} (approval_id, gate_id, approver, decision, comment, channel, decided_at, slot) VALUES (:id, :g, :by, 'approve', :c, 'console', current_timestamp(), :slot)",
+                     {"id": now_id(), "g": gate_id, "by": caller.email, "c": note or None, "slot": seat})
+        filled[seat] = filled.get(seat, 0) + 1
+        if approval.complete(plan["slots"], filled):
+            self._approved(gate, caller.email, "dev_approver" if exception else "self_approval" if own else None)
         return self.gate(gate_id)
 
     def _approved(self, gate: dict[str, Any], actor: str, exception: str | None = None) -> None:
+        if gate.get("action") == "archive":
+            return self._archive_approved(gate, actor, exception)
+        for kind in ("collect", "integrity"):  # the scheduled Jobs, made the first time; never fail an approval
+            try:
+                self._job(kind)
+            except Exception:
+                pass
         deployment_id = now_id()
         if not self.sql.update(f"UPDATE {self.sql.table('release_gates')} SET decision = 'approved', deployment_id = :d, "
                                "updated_at = current_timestamp() WHERE gate_id = :g AND decision = 'pending_approval'",
@@ -1187,6 +1523,123 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
         job_run = self._run_job("deploy", gate["gate_id"])
         self.sql.run(f"UPDATE {self.sql.table('deployments')} SET job_run_id = :j WHERE deployment_id = :d",
                      {"j": job_run, "d": deployment_id})
+
+    # ── archive ─────────────────────────────────────────────────────────────
+
+    def request_archive(self, caller: Caller, agent_id: str, reason: str | None = None) -> dict[str, Any]:
+        """Archive an agent: nothing is deleted. With nothing in production it is archived now; otherwise it is a
+        request under the same approval rules as a deploy, and on approval production is taken down (the app
+        stopped, the consumers' access to the UC skills or the production Genie taken back)."""
+        self._not_from_notebook(caller, "aops archive")
+        agent = self._agent_or_404(agent_id)
+        if not self._is_collaborator(caller, agent):
+            raise ServiceError(403, "not_collaborator", "담당자·협업자만 보관을 요청할 수 있습니다", "aops archive")
+        self._not_archived(agent, "aops archive")
+        open_gate = self._open_gate(agent_id)
+        if open_gate:
+            raise gate_open_error(open_gate)
+        production = self.production(agent_id)
+        if not production:
+            self._mark_archived(agent, caller.email, {"reason": reason, "production": None})
+            return {"agent_id": agent_id, "status": "archived", "gate": None}
+        policy_version, policy = self.policy_for(agent)
+        spec = loads(agent.get("spec")) or {}
+        approvers = validate.approvers_of(spec)
+        plan = approval.plan(policy, spec, approvers)
+        gate_id = now_id()
+        self.sql.atomic([
+            (f"INSERT INTO {self.sql.table('release_gates')} (gate_id, agent_id, version, requester, reason, requested_at, upgrade_type, policy_version, validation_policy_mode, validation_run_id, approval_mode, approval_channel, required_approvals, itsm_ticket_id, itsm_ticket_url, decision, decision_reason, deployment_id, updated_at, action) VALUES (:g, :a, :v, :by, :why, current_timestamp(), NULL, :p, "
+             "'exempt', NULL, :am, :ch, :n, NULL, NULL, 'validating', NULL, NULL, current_timestamp(), 'archive')",
+             {"g": gate_id, "a": agent_id, "v": production["current_version"], "by": caller.email, "why": reason, "p": policy_version,
+              "am": "auto" if plan["auto"] else policy["approval_mode"], "ch": policy["approval_channel"], "n": approval.seats(plan["slots"])}),
+            self._event_statement(agent_id, production["current_version"], "gate_requested", caller.email,
+                                  {"gate_id": gate_id, "action": "archive", "approvers": approvers, "plan": plan, "policy": policy.get("name")}),
+        ])
+        self._after_gate(gate_id, None)  # nothing to evaluate: the plan decides
+        return {"agent_id": agent_id, "status": "requested", "gate": self.gate(gate_id)}
+
+    def _archive_approved(self, gate: dict[str, Any], actor: str, exception: str | None = None) -> None:
+        agent = self._agent_or_404(gate["agent_id"])
+        try:
+            down = self.take_down(agent)
+        except Exception as error:
+            self._set_gate(gate["gate_id"], decision_reason=f"운영을 내리지 못했습니다: {type(error).__name__}: {str(error)[:300]}")
+            raise ServiceError(502, "take_down_failed", f"운영을 내리지 못했습니다 ({type(error).__name__}). 다시 승인하면 다시 시도합니다",
+                               "aops archive") from error
+        if not self.sql.update(f"UPDATE {self.sql.table('release_gates')} SET decision = 'approved', updated_at = current_timestamp() "
+                               "WHERE gate_id = :g AND decision = 'pending_approval'", {"g": gate["gate_id"]}):
+            return
+        self.event(gate["agent_id"], gate["version"], "gate_approved", actor,
+                   {"gate_id": gate["gate_id"], "action": "archive", **({"exception": exception} if exception else {})})
+        self._mark_archived(agent, actor, {"gate_id": gate["gate_id"], "reason": gate.get("reason"), "down": down})
+
+    def _mark_archived(self, agent: dict[str, Any], actor: str, detail: dict[str, Any]) -> None:
+        self.sql.atomic([
+            (f"UPDATE {self.sql.table('agents')} SET lifecycle = 'archived', updated_at = current_timestamp() WHERE agent_id = :a",
+             {"a": agent["agent_id"]}),
+            self._event_statement(agent["agent_id"], None, "archive", actor, detail),
+        ])
+
+    def take_down(self, agent: dict[str, Any]) -> list[dict[str, Any]]:
+        """Production off without deleting anything: the production app stopped; the UC skills' and the production
+        Genie's access taken from everyone but the aops service principal."""
+        production = self.production(agent["agent_id"])
+        if not production:
+            return []
+        wc = self.client(production.get("workspace"))
+        kind = agent.get("build_type") or "skill"
+        if kind == "code":
+            wc.apps.stop(production["target"])
+            return [{"app": production["target"], "action": "stopped"}]
+        if kind == "no_code":
+            from databricks.sdk.service.iam import AccessControlRequest, PermissionLevel
+
+            space = production["target"]
+            current = wc.permissions.get("genie", space).access_control_list or []
+            keep, taken = [], []
+            for a in current:
+                level = next((p.permission_level.value for p in (a.all_permissions or []) if not p.inherited), None)
+                who = {k: getattr(a, k) for k in ("group_name", "user_name", "service_principal_name") if getattr(a, k)}
+                if not level or not who:
+                    continue
+                if level == "CAN_RUN":
+                    taken.append(next(iter(who.values())))
+                else:
+                    keep.append(AccessControlRequest(**who, permission_level=PermissionLevel(level)))
+            wc.permissions.set("genie", space, access_control_list=keep)
+            return [{"space_id": space, "action": "can_run_taken", "from": taken}]
+        from databricks.sdk.service.catalog import PermissionsChange, Privilege
+
+        out = []
+        for row in self.version_skills(agent["agent_id"], production["current_version"]):
+            if not row.get("uc_name"):
+                continue
+            try:
+                grants = self.w.grants.get("skill", row["uc_name"]).privilege_assignments or []
+            except Exception as error:
+                if "not found" in str(error).lower() or "NOT_FOUND" in str(error):
+                    continue  # registry only: there is no UC skill to close
+                raise
+            readers = [g.principal for g in grants if any(str(getattr(p, "value", p)) == "READ_VOLUME" for p in (g.privileges or []))]
+            if readers:
+                self.w.grants.update("skill", row["uc_name"], changes=[
+                    PermissionsChange(principal=r, remove=[Privilege.READ_VOLUME]) for r in readers])
+            out.append({"skill": row["uc_name"], "action": "read_taken", "from": readers})
+        return out
+
+    def unarchive(self, caller: Caller, agent_id: str) -> dict[str, Any]:
+        """The same agent again (its history and traces stay one). Production stays down until a deploy request."""
+        agent = self._agent_or_404(agent_id)
+        if not self._is_collaborator(caller, agent):
+            raise ServiceError(403, "not_collaborator", "담당자·협업자만 보관을 풀 수 있습니다", "aops unarchive")
+        if agent.get("lifecycle") != "archived":
+            raise ServiceError(409, "not_archived", "보관한 에이전트가 아닙니다", "aops unarchive")
+        self.sql.atomic([
+            (f"UPDATE {self.sql.table('agents')} SET lifecycle = 'registered', updated_at = current_timestamp() WHERE agent_id = :a",
+             {"a": agent_id}),
+            self._event_statement(agent_id, None, "unarchive", caller.email, {}),
+        ])
+        return {"agent_id": agent_id, "status": "registered"}
 
     def _code_deploy_thread(self, gate_id: str) -> None:
         try:
@@ -1228,7 +1681,9 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
             home = f"/Users/{wc.current_user.me().user_name}/aops/agents/{agent_id}"
             wc.workspace.mkdirs(f"/Workspace{home}")  # MLflow and the source sync need the parent folder
             source = Path(tempfile.mkdtemp(prefix=f"aops-{agent_id}-")) / "src"
-            changed = code.prepare(files, source, f"{home}/traces")
+            agent = self.agent(agent_id) or {"agent_id": agent_id, "build_type": "code"}
+            experiment = self.production_experiment(agent, place, wc)
+            changed = code.prepare(files, source, experiment, env=trace_keys(agent, "prod", version, self.stored(place)))
             profile, env = self.cli_env(place)
             rc, log = code.deploy(source, code.app_base(agent_id), f"/Workspace{home}/app", profile, env=env)
             if rc != 0:  # agentbricks may have changed the app before it failed
@@ -1251,6 +1706,11 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
                 self._event_statement(agent_id, version, kind, gate["requester"],
                                       {"gate_id": gate_id, "previous": previous, "app": name, "app_url": url, **self.target_detail(place)}),
             ])
+            try:
+                self.set_trace_source(agent_id, "prod", self.stored(place), experiment, version)
+                self.ensure_collect_job()
+            except Exception:
+                pass  # traces never fail a deploy
             report = {"status": "succeeded", "agent_id": agent_id, "version": version, "previous": previous, "app": name, "app_url": url}
         except Exception as error:
             self.sql.run(f"UPDATE {self.sql.table('deployments')} SET status = 'failed', detail = parse_json(:d), ended_at = current_timestamp() "
@@ -1276,19 +1736,31 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
             production = self.production(agent_id)
             live ={s["skill_alias"]: s["skill_sha256"] for s in self.version_skills(agent_id, production["current_version"])} if production else {}
             names, skills = [], []
+            mode = self.settings().get("skill_target") or "auto"  # auto: UC skills when they can be used · registry
+            registry_only = "설정: 레지스트리만" if mode == "registry" else None
             for alias, content in skill_folders(files).items():
                 row = next((s for s in self.version_skills(agent_id, version) if s["skill_alias"] == alias), None)
                 if not row or not row["uc_name"]:
                     continue
-                if not self._skill_exists(row["uc_name"]):
-                    self._create_skill(row["uc_name"])
-                    self._sync_skill(row["uc_name"], content)
-                    action = "created"
-                elif live.get(alias) != row["skill_sha256"] or not production:
-                    self._sync_skill(row["uc_name"], content)
-                    action = "updated"
-                else:
-                    action = "unchanged"  # the content is already this version
+                if registry_only:
+                    skills.append({"uc_name": None, "alias": alias, "action": "registry_only", "files": sorted(content)})
+                    continue
+                try:
+                    if not self._skill_exists(row["uc_name"]):
+                        self._create_skill(row["uc_name"])
+                        self._sync_skill(row["uc_name"], content)
+                        action = "created"
+                    elif live.get(alias) != row["skill_sha256"] or not production:
+                        self._sync_skill(row["uc_name"], content)
+                        action = "updated"
+                    else:
+                        action = "unchanged"  # the content is already this version
+                except Exception as error:
+                    if not skills_unavailable(error):
+                        raise
+                    registry_only = f"UC 스킬을 쓸 수 없음 ({type(error).__name__}: {str(error)[:160]})"
+                    skills.append({"uc_name": None, "alias": alias, "action": "registry_only", "files": sorted(content)})
+                    continue
                 names.append(row["uc_name"])
                 skills.append({"uc_name": row["uc_name"], "action": action, "files": sorted(content)})
             # skills of the old production version that this version no longer has: kept, only reported
@@ -1310,11 +1782,14 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
                 (f"UPDATE {self.sql.table('deployments')} SET status = 'succeeded', target = :t, ended_at = current_timestamp() "
                  "WHERE deployment_id = :d", {"t": ", ".join(names), "d": deployment_id}),
                 self._event_statement(agent_id, version, kind, gate["requester"],
-                                      {"gate_id": gate_id, "previous": previous, "skills": names, "not_in_version": removed}),
+                                      {"gate_id": gate_id, "previous": previous, "skills": names, "not_in_version": removed,
+                                       **({"registry_only": registry_only} if registry_only else {})}),
             ])
             report = {"status": "succeeded", "agent_id": agent_id, "version": version, "previous": previous,
                       "approval_mode": gate.get("approval_mode"), "requester": gate["requester"], "skills": skills,
-                      "not_in_version": removed, "artifact_path": target["artifact_path"]}
+                      "not_in_version": removed, "artifact_path": target["artifact_path"],
+                      **({"notice": f"UC 스킬 없이 배포했습니다 ({registry_only}). 소비자는 aops load로 운영 버전을 받습니다"}
+                         if registry_only else {})}
         except Exception as error:
             self.sql.run(f"UPDATE {self.sql.table('deployments')} SET status = 'failed', detail = parse_json(:d), ended_at = current_timestamp() "
                          "WHERE deployment_id = :id", {"d": {"error": f"{type(error).__name__}: {error}"}, "id": deployment_id})
@@ -1336,6 +1811,7 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
         record = self.gate_record(gate_id)
         row["approvers"] = list(record.get("approvers") or [])
         row["target_workspace"] = record.get("target_workspace")
+        row["plan"] = record.get("plan")
         return row
 
     def gate_record(self, gate_id: str) -> dict[str, Any]:
@@ -1421,16 +1897,15 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
         return out
 
     def _is_approver(self, caller: Caller, gate: dict[str, Any], policy: dict[str, Any]) -> bool:
-        """The named approvers when the request has them; otherwise the policy's approver group (or anyone)."""
-        named = gate.get("approvers") or []
-        if named:
-            groups = {g.lower() for g in caller.groups}
-            return any(a.lower() == caller.email.lower() or (a.lower().startswith("group:") and a[6:].strip().lower() in groups) for a in named)
-        return not policy["approver_group"] or policy["approver_group"] in caller.groups
+        """This person fills a seat still open in the request's plan (group seats: that group; open seats: the named
+        approvers, else the policy's group or anyone)."""
+        plan = self.gate_plan(gate)
+        return approval.open_seat(plan["slots"], self.filled_seats(gate["gate_id"]), caller.email, caller.groups,
+                                  gate.get("approvers") or []) is not None
 
     def check_someone_approves(self, caller: Caller, approvers: list[str], policy: dict[str, Any]) -> None:
         """Named approvers that are only the requester: nobody could approve the request (it would wait for ever)."""
-        if approvers and not self._dev_approver(caller, policy) and all(
+        if approvers and policy.get("separation") != "self_allowed" and not self._dev_approver(caller, policy) and all(
                 not a.lower().startswith("group:") and a.lower() == caller.email.lower() for a in approvers):
             raise ServiceError(409, "no_other_approver", "지정 승인자가 요청자 본인뿐이라 승인할 사람이 없습니다. SPEC.md approvers에 다른 사람을 더하세요",
                                "aops deploy")
@@ -1441,13 +1916,13 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
 
     def approval_exception(self, caller: Caller, gate: dict[str, Any], policy: dict[str, Any] | None = None) -> bool:
         """Would this approval only stand on the development exception (own request, or not a named approver)?"""
-        policy = policy or self.policy()[1]
-        return self._dev_approver(caller, policy) and (caller.email == gate["requester"] or not self._is_approver(caller, gate, policy))
+        policy = policy or self.policy_at(gate.get("policy_version"))
+        return self._dev_approver(caller, policy) and (self._separation(caller, gate, policy) is not None or not self._is_approver(caller, gate, policy))
 
     def can_approve(self, caller: Caller, gate: dict[str, Any]) -> bool:
-        policy = self.policy()[1]
+        policy = self.policy_at(gate.get("policy_version"))
         return gate["decision"] == "pending_approval" and (
-            self._dev_approver(caller, policy) or (caller.email != gate["requester"] and self._is_approver(caller, gate, policy)))
+            self._dev_approver(caller, policy) or (self._separation(caller, gate, policy) is None and self._is_approver(caller, gate, policy)))
 
     def _set_gate(self, gate_id: str, **values: Any) -> None:
         sets = ", ".join(f"{k} = :{k}" for k in values)
@@ -1462,9 +1937,12 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
     def promote(self, caller: Caller, agent_id: str, principals: list[str], revoke: bool = False) -> list[dict[str, Any]]:
         from databricks.sdk.service.catalog import PermissionsChange, Privilege
 
+        self._not_from_notebook(caller, "aops promote")
         agent = self._agent_or_404(agent_id)
         if not self._is_owner(caller, agent):
             raise ServiceError(403, "not_owner", "담당자·담당 팀만 권한을 줄 수 있습니다", "aops promote")
+        if not revoke:
+            self._not_archived(agent, "aops promote")
         production = self.production(agent_id)
         if not production:
             raise ServiceError(409, "no_production", "운영 버전이 없습니다. 먼저 aops deploy 하세요", "aops promote")
@@ -1514,6 +1992,7 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
 
     def load(self, caller: Caller, agent_id: str, version: str | None = None) -> dict[str, Any]:
         agent = self._agent_or_404(agent_id)
+        self._not_archived(agent, "aops load")
         if agent.get("build_type") == "code":  # the production app; the app itself checks CAN_USE
             production = self.production(agent_id)
             if not production:
@@ -1587,10 +2066,52 @@ class Service(NoCodeMixin, UserSpaceMixin, BrowseMixin, WorkspacesMixin):
         run = self.w.jobs.run_now(job_id, job_parameters={"id": target_id})
         return run.run_id
 
+    def production_experiment(self, agent: dict[str, Any], place: Any, wc: Any) -> str:
+        """Where a code agent's production traces go: the agent folder when production is the project's workspace
+        (the team reads it in its project), else /Workspace/aops/production/<project>/<agent> in the production
+        workspace (the production app cannot write to a folder of another workspace)."""
+        project = self.project(agent["project_id"]) if agent.get("project_id") else None
+        if project and (project.get("workspace") or None) == self.stored(place):
+            return f"{project['folder_path']}/{agent['agent_id']}/traces"
+        root = f"/Workspace/aops/production/{agent.get('project_id') or '_no_project'}/{agent['agent_id']}"
+        try:
+            wc.workspace.mkdirs(root)
+        except Exception:
+            pass
+        return f"{root}/traces"
+
     def _job_settings(self, kind: str) -> dict[str, Any]:
         from databricks.sdk.service import compute, jobs
 
         registry, wheel = self.config.registry, self.config.dist_wheel
+        if kind == "integrity":
+            description = ("aops 무결성 점검. 하루 한 번 운영 자원이 승인된 버전과 같은지 봅니다: 스킬은 UC 스킬 파일의 해시, "
+                           "노코드는 운영용 Genie 정의의 해시, 코드 기반은 운영 앱 소스의 파일(agent.toml·app.yaml 빼고).\n"
+                           f"실행 코드: {wheel} 의 aops-job → aops.dbx.monitoring.MonitoringMixin.check_integrity\n결과: {registry}.integrity_checks")
+            return {
+                "name": "aops-integrity", "description": description, "max_concurrent_runs": 1,
+                "schedule": jobs.CronSchedule(quartz_cron_expression="0 0 3 * * ?", timezone_id="UTC"),
+                "environments": [jobs.JobEnvironment(environment_key="aops", spec=compute.Environment(
+                    environment_version="2", dependencies=[wheel, "databricks-sdk>=0.158"]))],
+                "tasks": [jobs.Task(task_key="integrity", environment_key="aops", max_retries=1, description=description.split("\n")[0],
+                                    python_wheel_task=jobs.PythonWheelTask(package_name="aops_cli", entry_point="aops-job", parameters=[
+                                        "--kind", "integrity", "--id", "-", "--registry", registry, "--warehouse", self.config.warehouse_id]))],
+            }
+        if kind == "collect":
+            minutes = int((self.settings().get("trace") or {}).get("interval_minutes") or 60)
+            description = ("aops 트레이스 수집. 정해진 주기로 운영 에이전트의 실험(정책이 정하면 개발 실험도)에서 새 트레이스를 "
+                           f"{registry}.aops_traces로 모읍니다. 빠진 aops 키는 실험과 에이전트의 짝으로 채웁니다.\n"
+                           f"실행 코드: {wheel} 의 aops-job → aops.dbx.traces.TracesMixin.collect_traces")
+            cron = f"0 */{minutes} * * * ?" if minutes < 60 else f"0 0 */{max(1, minutes // 60)} * * ?"
+            return {
+                "name": "aops-collect", "description": description, "max_concurrent_runs": 1,
+                "schedule": jobs.CronSchedule(quartz_cron_expression=cron, timezone_id="UTC"),
+                "environments": [jobs.JobEnvironment(environment_key="aops", spec=compute.Environment(
+                    environment_version="2", dependencies=[wheel, "databricks-sdk>=0.158"]))],
+                "tasks": [jobs.Task(task_key="collect", environment_key="aops", max_retries=1, description=description.split("\n")[0],
+                                    python_wheel_task=jobs.PythonWheelTask(package_name="aops_cli", entry_point="aops-job", parameters=[
+                                        "--kind", "collect", "--id", "-", "--registry", registry, "--warehouse", self.config.warehouse_id]))],
+            }
         code = f"실행 코드: {wheel} 의 aops-job → aops.dbx.service.Service.run_{'evaluation' if kind == 'evaluate' else 'deploy'}"
         if kind == "evaluate":
             description = ("aops 배포 전 평가(Gate). 배포 요청과 aops evaluate마다 aops 서버가 실행합니다.\n"
@@ -1656,6 +2177,36 @@ def next_version(existing: list[str], bump: str | None) -> str:
     return f"{major}.{minor + 1}.0"
 
 
+def skills_unavailable(error: Exception) -> bool:
+    """UC skills cannot be used in this workspace (the Beta is off, or the API is not there)."""
+    text = str(error)
+    return any(mark in text for mark in ("FEATURE_DISABLED", "NOT_IMPLEMENTED", "ENDPOINT_NOT_FOUND", "not enabled", "is not supported",
+                                         "Enhanced Unity AI Gateway"))
+
+
+def changed_files(before: dict[str, bytes] | None, after: dict[str, bytes]) -> dict[str, list[str]] | None:
+    """Files added, removed and changed against the last version (None for the first version)."""
+    if before is None:
+        return None
+    return {"added": sorted(set(after) - set(before)), "removed": sorted(set(before) - set(after)),
+            "modified": sorted(k for k in set(after) & set(before) if after[k] != before[k])}
+
+
+def owner_change(agent: dict[str, Any] | None, spec: dict[str, Any]) -> dict[str, Any] | None:
+    """The owner or named approvers in SPEC.md that differ from the registry: {"owner": {before, after}, "approvers": ...}."""
+    if not agent:
+        return None
+    known = loads(agent.get("spec")) or {}
+    out: dict[str, Any] = {}
+    wanted = str(spec.get("owner") or "").strip()
+    if wanted and wanted != agent.get("owner"):
+        out["owner"] = {"before": agent.get("owner"), "after": wanted}
+    before, after = validate.approvers_of(known), validate.approvers_of(spec)
+    if sorted(before) != sorted(after):
+        out["approvers"] = {"before": before, "after": after}
+    return out or None
+
+
 def semver(text: str) -> tuple[int, ...]:
     return tuple(int(x) for x in text.split("."))
 
@@ -1699,6 +2250,54 @@ def dev_approver_list(value: Any) -> list[str]:
     if bad:
         raise ServiceError(400, "bad_policy", f"dev_approvers는 이메일입니다: {', '.join(bad)}")
     return list(dict.fromkeys(out))
+
+
+POLICY_KEYS = {"validation_mode", "approval_mode", "approval_channel", "approver_group", "required_approvals", "approvers_required",
+               "dev_approvers", "separation", "approval_rules", "spec_required", "review_checklist", "code_tools", "code_models",
+               "code_only_tools", "review", "evaluate", "no_code", "dev_traces"}
+
+
+def check_policy_changes(changes: dict[str, Any]) -> dict[str, Any]:
+    """The rule keys of a policy change, checked; settings and unknown keys are refused."""
+    unknown = sorted(set(changes) - POLICY_KEYS)
+    if unknown:
+        settings = [k for k in unknown if k in SETTINGS_KEYS]
+        raise ServiceError(400, "bad_policy", (f"{', '.join(settings)}는 정책이 아니라 설정입니다 (aops admin setup)" if settings
+                                               else f"모르는 정책 항목입니다: {', '.join(unknown)}"))
+    allowed = {"validation_mode": {"mandatory", "optional", "exempt"}, "approval_mode": {"required", "optional", "auto"},
+               "approval_channel": {"console", "external"}, "separation": {"self_allowed", "no_self", "no_team"},
+               "code_only_tools": {"WARN", "ERROR"}}
+    for key, values in allowed.items():
+        if key in changes and changes[key] not in values:
+            raise ServiceError(400, "bad_policy", f"{key}는 {', '.join(sorted(values))} 중 하나입니다")
+    out = dict(changes)
+    if "approvers_required" in out:
+        out["approvers_required"] = bool(out["approvers_required"])
+    if "dev_approvers" in out:
+        out["dev_approvers"] = dev_approver_list(out["dev_approvers"])
+    if "required_approvals" in out:
+        out["required_approvals"] = max(1, int(out["required_approvals"]))
+    if out.get("review_checklist"):
+        text = str(out["review_checklist"]).strip()
+        if not review.checklist("## 체크리스트\n" + text):
+            raise ServiceError(400, "bad_policy", "내용 검토 추가 항목은 '- <id>: <통과 조건>' 줄입니다")
+        out["review_checklist"] = text
+    if "approval_rules" in out:
+        rules = []
+        for i, rule in enumerate(out["approval_rules"] or []):
+            if not isinstance(rule, dict) or not isinstance(rule.get("when") or {}, dict):
+                raise ServiceError(400, "bad_policy", f"승인 규칙 {i + 1}: when은 SPEC 항목 → 값 목록입니다")
+            when = {str(k): [str(v) for v in (vals if isinstance(vals, list) else [vals])] for k, vals in (rule.get("when") or {}).items()}
+            item: dict[str, Any] = {"when": when}
+            if rule.get("auto"):
+                item["auto"] = True
+            else:
+                if rule.get("group"):
+                    item["group"] = str(rule["group"]).strip()
+                item["count"] = max(1, int(rule.get("count") or 1))
+            rules.append(item)
+        out["approval_rules"] = rules
+    return out
 
 
 def is_admin(caller: Caller) -> bool:

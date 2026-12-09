@@ -7,6 +7,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+
+def edition_of(value: str | None) -> str:
+    """The edition a config value means. The old value `custom` (an organisation's own screen) reads as dbx:
+    a screen of its own is not an edition, it calls the dbx public API."""
+    return "dbx" if value == "custom" else (value or "local")
+
 CONFIG_FILE = "aops.toml"
 
 # Size of what is handed to the next harness, in tokens (design default).
@@ -69,7 +75,7 @@ class Project:
         return cls(
             root=root.resolve(),
             name=project.get("name"),
-            edition=project.get("edition", "local"),
+            edition=edition_of(project.get("edition")),
             harness=agent.get("harness", "claude"),
             model=agent.get("model"),
             instructions=agent.get("instructions", "agent/instructions.md"),

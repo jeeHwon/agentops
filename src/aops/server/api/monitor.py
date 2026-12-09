@@ -7,10 +7,13 @@ Every response carries `as_of`, the time of the newest source row, because the s
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter
+from typing import Any
+
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from ..common import ALL, DBX, Link, command, todo
+from ..dbx import caller_of, service_for
 
 router = APIRouter(tags=["모니터링"])
 
@@ -115,6 +118,40 @@ def guardrails(scope: Scope = "me", since: datetime | None = None) -> list[Guard
     raise todo("aops monitor")
 
 
-@router.post("/monitor/dashboard", status_code=201, summary="AI/BI 대시보드 만들기", **command("aops monitor dashboard", DBX))
-def create_dashboard(body: DashboardCreate) -> Link:
-    raise todo("aops monitor dashboard")
+@router.post("/monitor/dashboard", status_code=201, summary="사용량 대시보드 만들기 (AI/BI)", **command("aops monitor dashboard", DBX, note=(
+    "관리자. 중앙 트레이스(aops_traces)·레지스트리·system.billing.usage로 프로젝트·에이전트별 사용·지연·오류·비용·평가·무결성을 보여 주는 "
+    "AI/BI 대시보드를 /Workspace/aops 아래에 만든다")))
+def create_dashboard(body: DashboardCreate, request: Request) -> Link:
+    svc = service_for("aops monitor dashboard")
+    made = svc.create_dashboard(caller_of(request, svc))
+    return Link(url=made["url"], label="aops 운영 현황")
+
+
+class MonitorStatus(BaseModel):
+    server_version: str
+    registry: str
+    jobs: list[dict[str, Any]] = Field(description="평가·배포·수집·무결성 Job의 마지막 실행")
+    stuck: list[dict[str, Any]] = Field(default_factory=list, description="한 시간 넘게 평가 중이거나 배포 중인 요청")
+
+
+@router.get("/monitor/status", summary="서버·Job 상태", **command("aops monitor", DBX, screen="console 운영 현황"))
+def monitor_status(request: Request) -> MonitorStatus:
+    svc = service_for("aops monitor")
+    caller_of(request, svc)
+    return MonitorStatus(**svc.status())
+
+
+@router.get("/monitor/integrity", summary="무결성 점검 결과", **command("aops monitor", DBX, screen="console 운영 현황",
+            note="에이전트마다 마지막 점검: ok · mismatch(운영 자원이 승인된 버전과 다름) · error"))
+def integrity(request: Request) -> list[dict[str, Any]]:
+    svc = service_for("aops monitor")
+    caller_of(request, svc)
+    return svc.integrity_rows()
+
+
+@router.get("/monitor/dev-apps", summary="개발 앱 목록", **command("aops monitor", DBX, screen="console 운영 현황",
+            note="에이전트마다 개발 앱과 마지막 개발 배포. 개발이 끝난 개발 앱은 지울 대상이다 (aops는 지우지 않음)"))
+def dev_apps(request: Request) -> list[dict[str, Any]]:
+    svc = service_for("aops monitor")
+    caller_of(request, svc)
+    return svc.dev_apps()

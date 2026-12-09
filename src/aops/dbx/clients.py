@@ -43,7 +43,7 @@ class WorkspacesMixin:
         if cached and time.time() - cached[0] < WORKSPACES_TTL:
             return cached[1]
         home = getattr(getattr(getattr(self, "w", None), "config", None), "host", None) or ""
-        spaces = Workspaces.from_policy(self.policy()[1], home)  # type: ignore[attr-defined]
+        spaces = Workspaces.from_policy(self.settings(), home)  # type: ignore[attr-defined]
         self.__dict__["_workspaces"] = (time.time(), spaces)
         return spaces
 
@@ -74,7 +74,7 @@ class WorkspacesMixin:
         profile = workspace_profiles().get(ws.name)
         if profile:
             return {"profile": profile}
-        settings = self.policy()[1].get("workspace_credentials") or {}  # type: ignore[attr-defined]
+        settings = self.settings().get("workspace_credentials") or {}  # type: ignore[attr-defined]
         if settings.get("secret_scope"):
             scope = settings["secret_scope"]
             return {"host": ws.host, "auth_type": "oauth-m2m",

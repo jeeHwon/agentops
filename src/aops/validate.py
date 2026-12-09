@@ -55,6 +55,7 @@ RULES: dict[str, tuple[str, str, str]] = {
                                "정책이 승인자 지정을 요구하면 ERROR", "SPEC.md approvers (이메일이나 group:<그룹>, 쉼표로)"),
     "spec.approvers_format": ("ERROR", "approvers의 값마다 이메일이나 group:<그룹> 형태다", "SPEC.md approvers"),
     "spec.approvers_other": ("ERROR", "approvers에 담당자(owner) 말고 한 명(또는 그룹) 이상 있다 (본인 요청은 본인이 승인할 수 없다)", "SPEC.md approvers"),
+    "spec.policy": ("ERROR", "프로젝트 정책이 정한 SPEC 필수 항목이 차 있고 값이 허용 값이다", "SPEC.md (정책 화면의 SPEC 필수 항목)"),
     "spec.approvers_exist": ("ERROR", "approvers의 사람·그룹이 이 워크스페이스에 있다 (서버에서만 확인)", "SPEC.md approvers (워크스페이스 계정·그룹 이름)"),
     "spec.target_workspace": ("ERROR", "target_workspace(운영 워크스페이스)를 적었으면 정책의 운영 워크스페이스 중 하나다 "
                                        "(비우면 정책의 기본 운영 워크스페이스)", "SPEC.md target_workspace (aops admin setup --workspace의 이름)"),
@@ -79,6 +80,12 @@ RULES: dict[str, tuple[str, str, str]] = {
     "project.command": ("WARN", "app.yaml에 앱을 띄우는 command가 있다", "app.yaml command"),
     "project.lock": ("WARN", "uv.lock으로 의존 버전이 고정돼 있다 (없으면 배포 때마다 최신 버전)", "uv lock으로 uv.lock 만들기"),
     "project.sample": ("WARN", "템플릿 샘플 도구(agent/tools/sample_tool.py)를 지웠거나 내 도구로 바꿨다", "agent/tools/"),
+    "tools.declared": ("ERROR", "agent.toml에 선언한 도구(종류·대상)가 정책의 허용 목록 안에 있다 (목록이 비면 모두 허용)",
+                       "agent.toml [[tools]] (정책 화면의 코드 기반 도구)"),
+    "tools.code_only": ("WARN", "코드 안에만 있는 도구(Python 도구·MCP 서버·직접 부르는 API)가 없다. 있으면 목록을 보여 주고 내용 검토가 판단한다",
+                        "agent/tools/, agent/mcps.py (선언할 수 있는 것은 agent.toml로)"),
+    "tools.model": ("ERROR", "쓰는 모델이 정책의 허용 모델 안에 있다 (목록이 비면 모두 허용)",
+                    "agent.toml [experimental.model_services], agent/agent.py의 모델 이름"),
     "target.catalogs": ("ERROR", "운영 워크스페이스가 데이터 카탈로그를 정해 두었으면 데이터 소스가 모두 그 카탈로그에 있다 "
                                  "(개인 카탈로그의 데이터로 운영하지 않는다. 워크스페이스가 여럿일 때만)",
                         "Genie Data → 운영 워크스페이스가 허용한 카탈로그(예: project)의 테이블로"),
@@ -92,6 +99,7 @@ STEPS: dict[str, dict[str, Any]] = {  # order, title and the kinds a step runs f
     "skills": {"title": "스킬", "kinds": ("skill",)},
     "evals": {"title": "평가셋", "kinds": ("skill",)},
     "project": {"title": "Agent Bricks 프로젝트", "kinds": ("code",)},
+    "tools": {"title": "도구·모델", "kinds": ("code",)},
     "definition": {"title": "Genie 정의 규칙", "kinds": ("no_code",)},
     "target": {"title": "운영 위치", "kinds": ("no_code",)},
     "secrets": {"title": "비밀값·금지 파일", "kinds": KINDS},
@@ -218,10 +226,27 @@ def check_spec(files: dict[str, bytes], kind: str | None = None, policy: dict[st
     rules.append(result("spec.body", bool(body) and SPEC_BODY not in body and len(re.sub(r"^#.*$", "", body, flags=re.M).strip()) > 0,
                         None if body and SPEC_BODY not in body else "SPEC.md 본문이 템플릿 안내문 그대로입니다"))
     rules += approver_rules(spec, policy, lookup)
+    rules += policy_spec_rules(spec, policy)
     rules += target_rules(spec, kind, policy)
     if kind == "no_code":
         rules.append(result("nocode.consumer_group", bool(spec.get("consumer_group"))))
     return step("format", rules, "SPEC.md 필수 항목과 값이 맞습니다", "SPEC.md: ")
+
+
+def policy_spec_rules(spec: dict[str, Any], policy: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """`spec.policy`: the fields the project's policy asks SPEC.md to fill, and their allowed values."""
+    wanted = (policy or {}).get("spec_required") or {}
+    if not wanted:
+        return []
+    problems = []
+    for field, allowed in wanted.items():
+        value = spec.get(field)
+        text = ", ".join(value) if isinstance(value, list) else str(value or "").strip()
+        if not text:
+            problems.append(f"{field}가 비어 있습니다")
+        elif allowed and text not in [str(a) for a in allowed]:
+            problems.append(f"{field} {text!r}는 허용 값({', '.join(map(str, allowed))})이 아닙니다")
+    return [result("spec.policy", not problems, "; ".join(problems) if problems else f"정책의 필수 항목 {', '.join(wanted)}")]
 
 
 def target_rules(spec: dict[str, Any], kind: str, policy: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -380,6 +405,73 @@ def check_project(files: dict[str, bytes]) -> dict[str, Any]:
     return step("project", rules, "Agent Bricks 프로젝트 형식이 맞습니다")
 
 
+MODEL_NAME = re.compile(r"""["']((?:system\.ai\.|databricks-)[A-Za-z0-9._-]+)["']""")
+DIRECT_CALL = re.compile(r"\b(requests|httpx|urllib\.request|aiohttp)\.\w+\(")
+
+
+def declared_tools(files: dict[str, bytes]) -> list[dict[str, Any]]:
+    """`[[tools]]` of agent.toml: {id, kind, target, auth} (target: the function, service or Genie space)."""
+    toml, _ = read_toml(files, "agent.toml")
+    out = []
+    for tool in (toml or {}).get("tools") or []:
+        source = tool.get("source") or {}
+        kind = str(source.get("kind") or "")
+        target = source.get("function") or source.get("service") or source.get("space_id") or ""
+        out.append({"id": tool.get("id"), "kind": kind, "target": str(target), "auth": tool.get("auth") or "app"})
+    return out
+
+
+def models_of(files: dict[str, bytes]) -> list[str]:
+    """The models the agent names: agent.toml's model services (their default) and model names in its code."""
+    toml, _ = read_toml(files, "agent.toml")
+    services = (((toml or {}).get("experimental") or {}).get("model_services") or {})
+    found = [str(v.get("default") or v.get("name")) for v in services.values() if isinstance(v, dict) and (v.get("default") or v.get("name"))]
+    for rel, data in files.items():
+        if rel.startswith("agent/") and rel.endswith(".py"):
+            found += MODEL_NAME.findall(data.decode("utf-8", "ignore"))
+    return sorted(set(found))
+
+
+def code_only_tools(files: dict[str, bytes]) -> list[str]:
+    """Tools that live only in code: Python tools under agent/tools/, MCP servers in agent/mcps.py, direct API calls."""
+    out = []
+    for rel, data in sorted(files.items()):
+        if not rel.endswith(".py") or not rel.startswith("agent/"):
+            continue
+        text = data.decode("utf-8", "ignore")
+        if rel.startswith("agent/tools/") and not rel.endswith("__init__.py"):
+            names = [m for m in re.findall(r"^\s*def\s+([a-z]\w*)\s*\(", text, re.M) if not m.startswith("_")]
+            out += [f"Python 도구 {rel}:{n}" for n in names]
+        if rel == "agent/mcps.py":
+            out += [f"MCP 서버 {u}" for u in re.findall(r"https?://[^\s\"']+", text)]
+        out += [f"직접 호출 {rel} ({m})" for m in sorted(set(DIRECT_CALL.findall(text)))]
+    return out
+
+
+def allowed(value: str, patterns: list[str]) -> bool:
+    from fnmatch import fnmatch
+
+    return not patterns or any(fnmatch(value.lower(), str(p).lower()) for p in patterns)
+
+
+def check_tools(files: dict[str, bytes], policy: dict[str, Any] | None = None) -> dict[str, Any]:
+    """`tools` (code agents): declared tools and models against the policy's lists, and the tools only in code."""
+    policy = policy or {}
+    tools = declared_tools(files)
+    patterns = list(policy.get("code_tools") or [])
+    bad = [f"{t['kind']}:{t['target'] or '*'}" for t in tools if not allowed(f"{t['kind']}:{t['target']}", patterns)]
+    rules = [result("tools.declared", not bad, f"허용 밖: {', '.join(bad)}" if bad else
+                    f"선언한 도구 {len(tools)}개" + (f": {', '.join(t['kind'] + ':' + (t['target'] or '-') for t in tools)}" if tools else ""))]
+    only = code_only_tools(files)
+    level = "ERROR" if policy.get("code_only_tools") == "ERROR" else "WARN"
+    rules.append({**result("tools.code_only", not only, "코드에만 있는 도구: " + "; ".join(only[:20]) if only else None), "level": level})
+    models = models_of(files)
+    off = [m for m in models if not allowed(m, list(policy.get("code_models") or []))]
+    rules.append(result("tools.model", not off, f"허용 밖 모델: {', '.join(off)}" if off else
+                        (f"모델 {', '.join(models)}" if models else "모델 이름을 찾지 못했습니다 (agent.toml model_services)")))
+    return step("tools", rules, f"도구 {len(tools)}개 · 모델 {len(models)}개가 정책 안에 있습니다")
+
+
 def find_secrets(files: dict[str, bytes]) -> list[str]:
     """Files with a secret-looking value or a forbidden name (the Gate's secrets check, also run before Git)."""
     leaks = [f"{rel} ({label})" for rel, data in files.items() for label, pattern in SECRET_PATTERNS.items()
@@ -422,7 +514,7 @@ def check(files: dict[str, bytes], kind: str | None = None, policy: dict[str, An
     if kind == "skill":
         steps += [check_instructions(files), check_skills(files), check_evals(files)]
     elif kind == "code":
-        steps.append(check_project(files))
+        steps += [check_project(files), check_tools(files, policy)]
     else:
         steps.append(check_definition(files, policy))
         target = check_target(files, policy)
@@ -488,5 +580,5 @@ def markdown() -> str:
             lines.append(f"| `{r['id']}`{only} | {r['level']} | {r['check']} | {r['fix']} |")
     lines += ["", "## 출력", "",
               "단계마다 `✓`(통과)·`✗`(ERROR 위반) 한 줄, 그 아래 위반·확인할 규칙을 `규칙 ID · 고치는 곳`과 함께 보여 줍니다. "
-              "API(`POST /api/v1/projects/{id}/validations`)는 단계마다 `rules: [{id, level, passed, message, fix}]`를 돌려줍니다.", ""]
+              "API(`POST /api/v1/agents/{id}/validations`)는 단계마다 `rules: [{id, level, passed, message, fix}]`를 돌려줍니다.", ""]
     return "\n".join(lines)

@@ -31,6 +31,8 @@ GENIE_SKILLS = "/Workspace/.assistant/skills"
 GENIE_SOURCE = "/Workspace/aops/genie"
 # No-code agent folders: the aops service principal makes one per agent and gives its author CAN MANAGE.
 NO_CODE_ROOT = "/Workspace/aops/no-code"
+PROJECTS_ROOT = "/Workspace/aops/projects"  # the default Projects root (settings project_root)
+PRODUCTION_ROOT = "/Workspace/aops/production"
 
 
 def ddl() -> str:
@@ -77,11 +79,21 @@ def add_command(sub: argparse._SubParsersAction) -> None:
     setup.add_argument("--git-owner", help="Git 사본: 에이전트 저장소를 둘 GitHub 조직")
     setup.add_argument("--git-repo-prefix", help="Git 사본: 저장소 이름 = <접두어><agent_id> (기본 aops-)")
     setup.add_argument("--no-git", action="store_true", help="Git 사본을 끈다 (저장소는 그대로 둔다)")
-    setup.add_argument("--workspace", action="append", default=None, metavar="NAME=URL;roles=dev,target[;catalogs=a,b][;warehouse=ID]",
-                       help="여러 워크스페이스 (docs/workspaces.md): 개발(dev)·운영(target) 워크스페이스를 정책에 더하거나 바꾼다. 여러 번. "
-                            "catalogs: 운영 데이터가 있어도 되는 카탈로그, warehouse: 그 워크스페이스의 warehouse(운영용 Genie, 개발용 Genie 기본). "
-                            "주지 않으면 지금 정책 값을 그대로 둔다")
-    setup.add_argument("--default-target", help="기본 운영 워크스페이스 (SPEC.md target_workspace가 없을 때)")
+    setup.add_argument("--skill-target", choices=["auto", "registry"],
+                       help="설정: 스킬 기반의 운영 반영 대상. auto(기본: UC 스킬, 쓸 수 없으면 레지스트리만) · registry(늘 레지스트리만)")
+    setup.add_argument("--project-root", help="설정: Projects 루트 (기본 /Workspace/aops/projects)")
+    setup.add_argument("--trace-interval", type=int, help="설정: 트레이스 수집 주기 (분, 기본 60)")
+    setup.add_argument("--trace-readers", help="설정: 중앙 트레이스(aops_traces)를 읽는 그룹")
+    setup.add_argument("--project-catalog", help="설정: 프로젝트 스키마를 둘 카탈로그 (기본 운영용 카탈로그)")
+    setup.add_argument("--project-name-pattern", help="설정: 프로젝트 ID 형식 (정규식, 예: ^proj-[a-z0-9]+-[a-z0-9]+-[0-9]{4}$)")
+    setup.add_argument("--prod-workspace", metavar="URL", help="운영만 다른 워크스페이스로 나눈다 (흔한 경우). 이름은 prod")
+    setup.add_argument("--workspace", action="append", default=None, metavar="NAME=URL;roles=dev,prod[;team_agents][;catalogs=a,b][;warehouse=ID]",
+                       help="여러 워크스페이스 (docs/workspaces.md): 개발(dev)·운영(prod) 워크스페이스를 더하거나 바꾼다. 여러 번. "
+                            "관리 역할은 늘 서버의 워크스페이스라 적지 않는다. team_agents: 그 개발 워크스페이스에서 조직용 에이전트를 "
+                            "만들 수 있다(적지 않으면 개인용만). catalogs: 운영 데이터가 있어도 되는 카탈로그, warehouse: 그 워크스페이스의 "
+                            "warehouse. 주지 않으면 지금 설정을 그대로 둔다")
+    setup.add_argument("--default-prod", "--default-target", dest="default_prod",
+                       help="기본 운영 워크스페이스 (SPEC.md target_workspace가 없을 때)")
     setup.add_argument("--workspace-secret-scope", help="다른 워크스페이스를 부를 aops 서비스 주체의 OAuth client ID·secret이 든 시크릿 범위 "
                                                        "(키 client-id · client-secret). 서버와 평가·배포 Job이 읽는다")
     setup.add_argument("--no-workspaces", action="store_true", help="워크스페이스 목록을 지운다 (다시 서버의 워크스페이스 하나)")
@@ -122,10 +134,10 @@ def cmd_admin(args: argparse.Namespace) -> int:
             print("  ok")
 
     current = _active_policy(sql) if ("policy" in steps or "grants" in steps) else None
-    git = (json.loads(current["body"]) if current else {}).get("git")
-    scope = ((json.loads(current["body"]) if current else {}).get("workspace_credentials") or {}).get("secret_scope")
+    git = (current or {}).get("body", {}).get("git")
+    scope = ((current or {}).get("body", {}).get("workspace_credentials") or {}).get("secret_scope")
     if "policy" in steps:
-        body = policy_body(args, json.loads(current["body"]) if current else None)
+        body = policy_body(args, current["body"] if current else None)
         git = body.get("git")
         scope = (body.get("workspace_credentials") or {}).get("secret_scope")
         for name, entry in (body.get("workspaces") or {}).items():
@@ -133,18 +145,22 @@ def cmd_admin(args: argparse.Namespace) -> int:
                   + (f", 운영 데이터 카탈로그 {', '.join(entry['catalogs'])}" if entry.get("catalogs") else ""))
         if body.get("workspaces"):
             print("  그 워크스페이스마다 관리자 프로필로: aops admin setup --for-workspace <이름> --service-principal <aops 서비스 주체> ... --apply")
-        print(f"\n[policy] 정책: {json.dumps(body, ensure_ascii=False)}")
+        settings, rules = split_policy(body)
+        print(f"\n[policy] 설정: {json.dumps(settings, ensure_ascii=False)}")
+        print(f"  조직 기본 정책: {json.dumps(rules, ensure_ascii=False)}")
         if git and not (args.git_connection or args.no_git):
             print("  git: 지금 정책의 설정을 그대로 둡니다 (바꾸려면 --git-connection·--git-owner, 끄려면 --no-git)")
         if args.apply:
-            if current and json.loads(current["body"]) == body:
-                print(f"  같은 정책이 이미 적용돼 있습니다 (버전 {current['policy_version']})")
-            else:
-                version = (int(current["policy_version"]) if current else 0) + 1
-                sql.run(f"UPDATE {sql.table('policies')} SET status = 'retired' WHERE status = 'active'")
-                sql.run(f"INSERT INTO {sql.table('policies')} VALUES (:v, 'active', parse_json(:b), :by, current_timestamp())",
-                        {"v": version, "b": body, "by": me})
-                print(f"  정책 버전 {version} 적용")
+            for name, part in (("_settings", settings), ("default", rules)):
+                if current and current["parts"].get(name) == part:
+                    print(f"  {'설정' if name == '_settings' else '조직 기본 정책'}: 그대로 (바뀐 것 없음)")
+                    continue
+                version = _next_version(sql)
+                sql.run(f"UPDATE {sql.table('policies')} SET status = 'retired' WHERE status = 'active' AND coalesce(name, 'default') = :n",
+                        {"n": name})
+                sql.run(f"INSERT INTO {sql.table('policies')} (policy_version, status, body, created_by, created_at, name) "
+                        "VALUES (:v, 'active', parse_json(:b), :by, current_timestamp(), :n)", {"v": version, "b": part, "by": me, "n": name})
+                print(f"  {'설정' if name == '_settings' else '조직 기본 정책'} 버전 {version} 적용")
 
     wheel_path = None
     if "dist" in steps or "app" in steps:
@@ -183,8 +199,14 @@ def cmd_admin(args: argparse.Namespace) -> int:
             f"GRANT USE SCHEMA, CREATE VOLUME, SELECT, MODIFY ON SCHEMA `{catalog}`.`{schema}` TO `{sp}`",
             f"GRANT READ VOLUME ON VOLUME `{catalog}`.`{schema}`.`aops_dist` TO `{sp}`",
         ]
+        # project schemas (versions, UC skills) are made by the service principal in the project catalog
+        project_catalog = ((current or {}).get("body", {}).get("project_catalog") or getattr(args, "project_catalog", None) or catalog)
+        grants.append(f"GRANT USE CATALOG, CREATE SCHEMA ON CATALOG `{project_catalog}` TO `{sp}`")
         if git:  # the Git mirror calls GitHub through this connection; only the aops service principal may use it
             grants.append(f"GRANT USE CONNECTION ON CONNECTION `{git['connection']}` TO `{sp}`")
+        readers = ((current or {}).get("body", {}).get("trace") or {}).get("readers") or getattr(args, "trace_readers", None)
+        if readers:  # the central traces: only the trace readers' group (and admins) read them
+            grants.append(f"GRANT SELECT ON TABLE `{catalog}`.`{schema}`.`aops_traces` TO `{readers}`")
         if args.users_group:  # people read the registry and install aops in a notebook; they write nothing
             group = args.users_group
             grants += [
@@ -312,18 +334,20 @@ def _grant_scope(w: Any, scope: str, sp: str) -> None:
 
 
 def _put_no_code_root(w: Any, sp: str) -> None:
-    """The folder that holds no-code agent folders; the aops service principal manages what is inside."""
+    """The folders the aops service principal manages: the Projects root (project folders), the production root
+    (production Genie, only the service principal edits) and the older no-code root."""
     from databricks.sdk.service.workspace import WorkspaceObjectAccessControlRequest, WorkspaceObjectPermissionLevel
 
-    try:
-        w.workspace.mkdirs(NO_CODE_ROOT)
-        status = w.workspace.get_status(NO_CODE_ROOT)
-        w.workspace.update_permissions("directories", str(status.object_id), access_control_list=[
-            WorkspaceObjectAccessControlRequest(service_principal_name=sp, permission_level=WorkspaceObjectPermissionLevel.CAN_MANAGE)])
-        print(f"  {NO_CODE_ROOT}: 서비스 주체 CAN_MANAGE")
-    except Exception as error:
-        print(f"  aops: {NO_CODE_ROOT}를 준비하지 못했습니다 ({str(error).splitlines()[0][:120]}). "
-              "서버는 서비스 주체의 홈 폴더(/Workspace/Users/<서비스 주체>/aops/no-code)를 대신 씁니다")
+    for root in (PROJECTS_ROOT, PRODUCTION_ROOT, NO_CODE_ROOT):
+        try:
+            w.workspace.mkdirs(root)
+            status = w.workspace.get_status(root)
+            w.workspace.update_permissions("directories", str(status.object_id), access_control_list=[
+                WorkspaceObjectAccessControlRequest(service_principal_name=sp, permission_level=WorkspaceObjectPermissionLevel.CAN_MANAGE)])
+            print(f"  {root}: 서비스 주체 CAN_MANAGE")
+        except Exception as error:
+            print(f"  aops: {root}를 준비하지 못했습니다 ({str(error).splitlines()[0][:120]}). "
+                  "서버는 서비스 주체의 홈 폴더(/Workspace/Users/<서비스 주체>/aops/...)를 대신 씁니다")
 
 
 def _put_genie_skill(w: Any, target: str, text: str) -> None:
@@ -343,7 +367,9 @@ def policy_body(args: argparse.Namespace, current: dict[str, Any] | None) -> dic
     body: dict[str, Any] = {
         "validation_mode": args.validation_mode, "approval_mode": args.approval_mode, "approval_channel": "console",
         "approver_group": args.approver_group, "required_approvals": 1, "security_levels": ["general", "important", "secret"]}
-    for key in ("approvers_required", "dev_approvers", "review", "evaluate", "no_code"):  # set on the console: kept
+    from .dbx.service import POLICY_KEYS
+
+    for key in sorted(POLICY_KEYS - set(body)):  # set on the console: kept
         if key in (current or {}):
             body[key] = current[key]
     if getattr(args, "dev_approver", None) is not None:
@@ -360,54 +386,102 @@ def policy_body(args: argparse.Namespace, current: dict[str, Any] | None) -> dic
     if git:
         body["git"] = git
     body.update(workspace_settings(args, current))
+    from .dbx.service import SETTINGS_KEYS
+
+    for key in SETTINGS_KEYS:  # settings not given here stay as they are
+        if key in (current or {}) and key not in ("git", "workspaces", "roles", "default_target", "default_prod", "workspace_credentials"):
+            body[key] = current[key]
+    for key in ("skill_target", "project_root", "project_catalog", "project_name_pattern"):
+        if getattr(args, key, None):
+            body[key] = getattr(args, key)
+    trace = dict(body.get("trace") or {})
+    if getattr(args, "trace_interval", None):
+        trace["interval_minutes"] = max(5, int(args.trace_interval))
+    if getattr(args, "trace_readers", None):
+        trace["readers"] = args.trace_readers.strip()
+    if trace:
+        body["trace"] = trace
     return body
 
 
 def parse_workspace(text: str) -> tuple[str, dict[str, Any]]:
-    """`NAME=URL;roles=dev,target;catalogs=a,b;warehouse=ID` → (name, {host, roles, catalogs, warehouse_id})."""
+    """`NAME=URL;roles=dev,prod;team_agents;catalogs=a,b;warehouse=ID` → (name, {host, roles, catalogs?, warehouse_id?,
+    team_agents?}). `target` is read as `prod`. Without roles the workspace is dev and prod."""
     head, *rest = [part.strip() for part in text.split(";") if part.strip()]
     name, _, url = head.partition("=")
-    entry: dict[str, Any] = {"host": url.strip(), "roles": ["dev", "target"]}
+    entry: dict[str, Any] = {"host": url.strip(), "roles": ["dev", "prod"]}
     for part in rest:
         key, _, value = part.partition("=")
         values = [v.strip() for v in value.split(",") if v.strip()]
-        if key.strip() == "roles":
-            entry["roles"] = values
-        elif key.strip() == "catalogs":
+        key = key.strip()
+        if key == "roles":
+            entry["roles"] = ["prod" if v == "target" else v for v in values]
+        elif key == "catalogs":
             entry["catalogs"] = values
-        elif key.strip() in ("warehouse", "warehouse_id"):
+        elif key in ("warehouse", "warehouse_id"):
             entry["warehouse_id"] = value.strip()
+        elif key == "team_agents":
+            entry["team_agents"] = value.strip().lower() not in ("false", "no", "0")
         else:
-            raise SystemExit(f"aops: --workspace의 {key!r}를 모릅니다 (roles · catalogs · warehouse)")
+            raise SystemExit(f"aops: --workspace의 {key!r}를 모릅니다 (roles · team_agents · catalogs · warehouse)")
     return name.strip(), entry
 
 
 def workspace_settings(args: argparse.Namespace, current: dict[str, Any] | None) -> dict[str, Any]:
-    """workspaces · default_target · workspace_credentials: kept from the active policy unless given."""
+    """workspaces · roles · workspace_credentials, kept from the active settings unless given.
+
+    Written in the current form: workspace addresses once, then each role pointing at their names. The older
+    form (roles per workspace, `default_target`) is read and rewritten."""
     from . import workspaces
 
-    out: dict[str, Any] = {k: current[k] for k in ("workspaces", "default_target", "workspace_credentials") if k in (current or {})}
+    current = current or {}
     if getattr(args, "no_workspaces", False):
         return {}
-    listed = dict(out.get("workspaces") or {})
-    for text in getattr(args, "workspace", None) or []:
+    hosts = {name: {"host": (entry or {}).get("host")} for name, entry in workspaces.entries(current).items()}
+    roles = {role: [dict(item) for item in items] for role, items in workspaces._role_entries(current).items()}
+    for items in roles.values():
+        for item in items:
+            for key in [k for k, v in item.items() if v in (None, (), [])]:
+                del item[key]
+
+    def put(role: str, name: str, item: dict[str, Any], first: bool = False) -> None:
+        kept = [i for i in roles[role] if i.get("workspace") != name]
+        roles[role] = [item] + kept if first else kept + [item]
+
+    added = list(getattr(args, "workspace", None) or [])
+    if getattr(args, "prod_workspace", None):
+        added.append(f"prod={args.prod_workspace};roles=prod")
+    for text in added:
         name, entry = parse_workspace(text)
         try:
-            entry["host"] = workspaces.normalize_host(entry["host"])
+            host = workspaces.normalize_host(entry["host"])
         except ValueError as error:
             raise SystemExit(f"aops: --workspace {name}: {error}") from None
-        listed[name] = entry
-    problems = workspaces.check_entries(listed)
+        hosts[name] = {"host": host}
+        for role in roles:
+            roles[role] = [i for i in roles[role] if i.get("workspace") != name]
+        if "dev" in entry["roles"]:
+            put("dev", name, {"workspace": name, **({"team_agents": True} if entry.get("team_agents") else {})})
+        if "prod" in entry["roles"]:
+            put("prod", name, {"workspace": name, **({"catalogs": entry["catalogs"]} if entry.get("catalogs") else {}),
+                               **({"warehouse": entry["warehouse_id"]} if entry.get("warehouse_id") else {})})
+    default = getattr(args, "default_prod", None) or getattr(args, "default_target", None)
+    if default:
+        item = next((i for i in roles["prod"] if i.get("workspace") == default), None)
+        if item is None:
+            raise SystemExit(f"aops: --default-prod {default}는 운영 역할이 있는 워크스페이스여야 합니다")
+        put("prod", default, item, first=True)
+    roles = {role: items for role, items in roles.items() if items}
+    problems = workspaces.check_entries(hosts, roles)
     if problems:
         raise SystemExit("aops: --workspace: " + "; ".join(problems))
-    if listed:
-        out["workspaces"] = listed
-    if getattr(args, "default_target", None):
-        out["default_target"] = args.default_target
-    if out.get("default_target"):
-        roles = (listed.get(out["default_target"]) or {}).get("roles") or []
-        if "target" not in roles:
-            raise SystemExit(f"aops: --default-target {out['default_target']}는 roles에 target이 있는 --workspace여야 합니다")
+    out: dict[str, Any] = {}
+    if hosts:
+        out["workspaces"] = hosts
+    if roles:
+        out["roles"] = roles
+    if current.get("workspace_credentials"):
+        out["workspace_credentials"] = current["workspace_credentials"]
     if getattr(args, "workspace_secret_scope", None):
         out["workspace_credentials"] = {"secret_scope": args.workspace_secret_scope, "client_id_key": "client-id",
                                         "client_secret_key": "client-secret"}
@@ -452,12 +526,41 @@ def setup_other_workspace(args: argparse.Namespace) -> int:
     return 0
 
 
+def split_policy(body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(settings, default policy rules) of one body: settings are the install's, rules may differ by project."""
+    from .dbx.service import SETTINGS_KEYS
+
+    return ({k: v for k, v in body.items() if k in SETTINGS_KEYS}, {k: v for k, v in body.items() if k not in SETTINGS_KEYS})
+
+
 def _active_policy(sql: Any) -> dict[str, Any] | None:
+    """The active settings and default policy, as one body (and each part as written). None before the tables exist.
+    A registry from before the policy names keeps both in one row; it is read as both parts."""
     try:
-        return sql.one(f"SELECT policy_version, body FROM {sql.table('policies')} WHERE status = 'active' "
-                       "ORDER BY policy_version DESC LIMIT 1")
-    except Exception:  # no registry tables yet (first setup)
+        rows = sql.run(f"SELECT policy_version, body, name FROM {sql.table('policies')} WHERE status = 'active'")
+    except Exception as error:
+        if "name" not in str(error).lower():
+            return None  # no registry tables yet (first setup)
+        try:
+            rows = sql.run(f"SELECT policy_version, body FROM {sql.table('policies')} WHERE status = 'active' "
+                           "ORDER BY policy_version DESC LIMIT 1")
+        except Exception:
+            return None
+    parts: dict[str, dict[str, Any]] = {}
+    for row in sorted(rows, key=lambda r: int(r["policy_version"])):
+        body = row["body"] if isinstance(row["body"], dict) else json.loads(row["body"])
+        parts[row.get("name") or "default"] = body
+    if not parts:
         return None
+    legacy = parts.get("default") or {}
+    if "_settings" not in parts:  # one row of old: its settings are the settings
+        parts["_settings"], parts["default"] = split_policy(legacy)
+    return {"body": {**parts.get("default", {}), **parts["_settings"]}, "parts": parts}
+
+
+def _next_version(sql: Any) -> int:
+    row = sql.one(f"SELECT max(policy_version) AS v FROM {sql.table('policies')}")
+    return int((row or {}).get("v") or 0) + 1
 
 
 def _deploy_app(w: Any, args: argparse.Namespace, wheel_path: str | None, me: str) -> Any:
@@ -522,12 +625,13 @@ def _deploy_app(w: Any, args: argparse.Namespace, wheel_path: str | None, me: st
 # - files: read the requester's UC skill (load)
 # - genie: make, copy or move the dev Genie space of a no-code agent with the author's rights
 # - workspace.workspace: write a new agent's template into the requester's workspace folder
+# - apps: make and deploy the dev app of a code agent (agent-bricks-<ID>-dev) as the person who pressed [개발 배포]
 # Who the requester is and their groups (so the console in a browser knows owners, approvers and admins like
 # the CLI does) come with the default scopes every app gets (iam.current-user:read, iam.access-control:read);
 # they cannot be set and are not listed here.
 # What the server does with the requester's own token: workspace folders (skill·code agents), Genie spaces (no-code),
 # and the lists of the new-agent screen (Unity Catalog tables they may SELECT, SQL warehouses), read-only.
-USER_SCOPES = ("files", "genie", "workspace.workspace", "catalog.catalogs:read", "catalog.schemas:read", "catalog.tables:read",
+USER_SCOPES = ("files", "genie", "workspace.workspace", "apps", "catalog.catalogs:read", "catalog.schemas:read", "catalog.tables:read",
                "sql:read")
 IDENTITY_SCOPES = ("iam.current-user:read",)
 

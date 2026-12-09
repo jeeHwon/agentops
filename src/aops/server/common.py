@@ -9,9 +9,9 @@ from pydantic import BaseModel, Field
 
 T = TypeVar("T")
 
-Edition = Literal["local", "dbx", "omni", "custom"]
-ALL: list[Edition] = ["local", "dbx", "omni", "custom"]
-DBX: list[Edition] = ["dbx", "omni", "custom"]
+Edition = Literal["local", "dbx", "omni"]
+ALL: list[Edition] = ["local", "dbx", "omni"]
+DBX: list[Edition] = ["dbx", "omni"]
 
 OperationStatus = Literal["queued", "running", "succeeded", "failed", "canceled"]
 

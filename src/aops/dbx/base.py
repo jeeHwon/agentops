@@ -38,6 +38,7 @@ class Caller:
     # the workspace the token works in (its name in the policy, and its host); None: the server's own
     workspace: str | None = None
     host: str | None = None
+    via: str | None = None  # "notebook": the aops CLI in a notebook cell (Genie Code); None: console, PC CLI, a portal
 
 
 def now_id() -> str:
@@ -47,3 +48,9 @@ def now_id() -> str:
 # agent_versions columns an INSERT names (note is set apart by set_version_note: a registry without it still registers)
 VERSION_COLUMNS = ("(agent_id, version, status, source_sha256, artifact_path, size_bytes, skills_sha256, harness, "
                    "uc_model_version, spec, registered_by, registered_at)")
+
+
+# Columns of `agents` in the order the inserts give them. Columns added later (project_id, scope, collaborators)
+# come last; naming them keeps every insert right whatever order the table has.
+AGENT_COLUMNS = ("(agent_id, name, description, build_type, owner, owner_group, service_criticality, data_sensitivity, "
+                 "security_level, lifecycle, spec, created_by, created_at, updated_at, project_id, scope, collaborators)")

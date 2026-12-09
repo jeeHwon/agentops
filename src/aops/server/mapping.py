@@ -36,12 +36,23 @@ COMMANDS: list[Command] = [
     Command("개발", "aops memory forget"),
     Command("개발", "aops add"),
     Command("개발", "aops remove"),
+    Command("프로젝트", "aops project list"),
+    Command("프로젝트", "aops project create"),
+    Command("프로젝트", "aops project show"),
+    Command("프로젝트", "aops project participants"),
+    Command("프로젝트", "aops project archive"),
+    Command("프로젝트", "aops project unarchive"),
+    Command("프로젝트", "aops project policy"),
     Command("찾기·가져오기", "aops list"),
     Command("찾기·가져오기", "aops load"),
     Command("등록·배포", "aops configure"),
     Command("등록·배포", "aops validate"),
     Command("등록·배포", "aops evaluate"),
     Command("등록·배포", "aops register"),
+    Command("등록·배포", "aops owner-change"),
+    Command("등록·배포", "aops deploy --dev"),
+    Command("등록·배포", "aops archive"),
+    Command("등록·배포", "aops unarchive"),
     Command("등록·배포", "aops deploy"),
     Command("등록·배포", "aops deploy --cancel"),
     Command("등록·배포", "aops gates"),
@@ -55,8 +66,8 @@ COMMANDS: list[Command] = [
     Command("운영·관리", "aops doctor --fix"),
     Command("운영·관리", "aops harness list"),
     Command("운영·관리", "aops harness use"),
-    Command("운영·관리", "aops harness install", cli_only="실행 파일을 그 PC에 설치하는 일이다. custom에서는 Sandbox 이미지로 관리한다"),
-    Command("운영·관리", "aops harness upgrade", cli_only="실행 파일을 그 PC에서 올리는 일이다. custom에서는 Sandbox 이미지로 관리한다"),
+    Command("운영·관리", "aops harness install", cli_only="실행 파일을 그 PC에 설치하는 일이다. 서버의 세션은 Sandbox 이미지로 관리한다"),
+    Command("운영·관리", "aops harness upgrade", cli_only="실행 파일을 그 PC에서 올리는 일이다. 서버의 세션은 Sandbox 이미지로 관리한다"),
     Command("운영·관리", "aops admin setup"),
     Command("운영·관리", "aops admin setup --apply"),
     Command("운영·관리", "aops admin policy show"),
@@ -102,7 +113,7 @@ def markdown(app: FastAPI) -> str:
         "",
         "[README](../README.md) · [개요](overview.md) · [명령어](commands.md) · [프로젝트 폴더](project.md) · [레지스트리·승인](registry.md) · [API](api.md) · [console](console.md) · [앱 밖에 띄우기](container.md) · [여러 워크스페이스](workspaces.md)",
         "",
-        "`aops serve`가 여는 HTTP API입니다. Custom Front(custom), Omnigent UI, 개발 화면, console 화면이 모두 이 API를 씁니다. "
+        "`aops serve`가 여는 HTTP API입니다. console 화면, 조직의 외부 포털, Omnigent 탭, Genie Code 스킬, CLI가 모두 이 API를 씁니다. "
         "dbx 에디션의 명령과 1:1로 맞습니다. 서버를 띄우면 `/api/v1/docs`에서 요청·응답 형식을 보고 바로 호출해 볼 수 있습니다.",
         "",
         "> 이 문서는 `scripts/api_docs.py`가 코드에서 만듭니다. 손으로 고치지 마세요.",
@@ -118,7 +129,7 @@ def markdown(app: FastAPI) -> str:
         "`…/events`(SSE)는 설계입니다: Databricks Apps 앞단이 오래 열린 응답·스트림을 끊을 수 있으므로, 10초 이하 간격으로 신호를 보내고 끊기면 `Last-Event-ID`로 이어 받게 합니다.",
         "- **실행 스트림:** 턴 실행 스트림은 AG-UI 이벤트입니다(`threadId`=세션, `runId`=턴). aops만의 정보는 `CUSTOM` 이벤트(`aops.handoff`, `aops.skill`, `aops.guardrail`, `aops.usage`)로 옵니다.",
         "- **값:** 상태·종류 같은 열거형은 영문 코드입니다. 한글 표시는 화면이 붙입니다.",
-        "- **지금 상태:** dbx 에디션의 스킬·코드·노코드 흐름은 aops 서버가 실제로 처리합니다: 만들기(`POST /projects`, `POST /projects/template`), "
+        "- **지금 상태:** dbx 에디션의 스킬·코드·노코드 흐름은 aops 서버가 실제로 처리합니다: 프로젝트(`/projects`), 만들기(`POST /agents`, `POST /agents/template`), "
         "셀프 체크 `validate`(`POST …/validations`, 기록 안 함), 등록 `register`, 평가 Gate `evaluate`(`POST …/evaluations`, `GET /evaluations/{id}`: 내용 검토 리포트 포함, 진행 `GET /evaluations/{id}/progress`), "
         "배포 `deploy`(`POST …/deploy-requests`, `GET /release-gates/{id}`)와 승인(리포트 확인)·반려·취소, `promote`, `list`, `load`, 레지스트리 조회(에이전트·버전·평가·배포·운영 버전·이력), "
         "노코드 점검·링크, 만들기 화면 목록(내 테이블·warehouse·Genie 스페이스, 승인자 찾기), 정책, 평가 프롬프트, 내 계정. 나머지(하네스 실행 경로, 세션, 모니터 등)는 요청·응답 형식만 정해져 있고 `501`을 돌려줍니다. "

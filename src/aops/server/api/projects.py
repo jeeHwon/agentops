@@ -1,277 +1,114 @@
-"""Projects: `aops init`, `aops add`·`remove`, `aops configure`, and the `aops.toml` switches."""
+"""Projects: the top unit that groups team agents (a folder under the Projects root and a UC schema)."""
 
-from typing import Any, Literal
+from typing import Literal
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
-from ..common import ALL, DBX, Link, Page, command, todo
+from ..common import DBX, command
 
 router = APIRouter(tags=["프로젝트"])
 
-AgentType = Literal["skill", "code", "no_code"]
+
+class ProjectRow(BaseModel):
+    project_id: str = Field(examples=["proj-hr-team1-0001"], description="처음 프로젝트로 잡힐 때의 폴더 이름(규칙에 안 맞으면 바꾼 키). 바뀌지 않는다")
+    display_name: str | None = Field(None, examples=["인사팀 에이전트"])
+    folder_path: str = Field(examples=["/Workspace/aops/projects/proj-hr-team1-0001"])
+    workspace: str | None = Field(None, description="폴더가 있는 워크스페이스 (설정의 이름, 비면 서버의 것)")
+    schema_full_name: str | None = Field(None, examples=["aops.proj_hr_team1_0001"], description="프로젝트 스키마 (버전 파일·UC 스킬)")
+    policy: str | None = Field(None, description="지정된 정책 (비면 조직 기본 정책)")
+    origin: Literal["aops", "folder"] = Field(description="aops(aops 화면에서 만듦) · folder(조직이 폴더를 직접 만듦)")
+    status: Literal["active", "archived"]
+    known: bool = Field(True, description="레지스트리에 있다. false면 루트 아래에서 찾았고 처음 쓸 때 등록된다")
+    warning: str | None = Field(None, description="폴더 이름이 규칙에 맞지 않아 바꾼 키를 쓴다 등")
 
 
-class ProjectCreate(BaseModel):
-    name: str = Field(examples=["price-helper"], description="프로젝트·에이전트 이름")
-    type: AgentType = Field("skill", description="`--type`: skill(누구나) · code(AI 개발자) · no_code(Genie)")
-    harness: str = Field("claude", examples=["claude", "codex"], description="`--harness` 기본 하네스")
-    framework: Literal["langgraph", "openai"] = Field(
-        "langgraph", description="`--framework`: code일 때 Agent Bricks 프레임워크. langgraph(LangGraph) · openai(OpenAI Agents SDK)")
-    edition: Literal["local", "dbx", "omni", "custom"] = "dbx"
-    genie_space_id: str | None = Field(None, description="`--genie`: no_code일 때 가져올 Genie Agent. 없으면 새로 만든다")
-    genie_mode: Literal["new", "copy", "move"] | None = Field(
-        None, description="no_code: new(테이블로 새로 만들기) · copy(genie_space_id를 에이전트 폴더로 복사) · move(genie_space_id를 에이전트 폴더로 옮기기). "
-                          "비우면 genie_space_id가 있을 때 copy, 없으면 new")
-    tables: list[str] = Field(default_factory=list, examples=[["main.sales.orders"]],
-                              description="no_code new: 데이터 소스 <catalog>.<schema>.<table>. 메트릭 뷰와 합쳐 1~30개. 화면은 내가 SELECT할 수 있는 것에서 고른다")
-    metric_views: list[str] = Field(default_factory=list, examples=[["main.sales.revenue_metrics"]],
-                                    description="no_code new: 데이터 소스 중 메트릭 뷰 (Genie 정의의 metric_views)")
-    warehouse_id: str | None = Field(None, description="no_code: Genie가 쓸 SQL warehouse. 비우면 복사 원본이나 aops 서버의 warehouse")
-    display_name: str | None = Field(None, examples=["매출 도우미"], description="SPEC name (표시 이름). 비우면 name")
-    description: str | None = Field(None, examples=["지역별 매출과 할인 효과를 답한다"], description="SPEC description (이 에이전트가 하는 일)")
-    owner_group: str | None = Field(None, description="SPEC owner_group (담당 팀, 계정 그룹)")
-    service_criticality: Literal["low", "medium", "high"] = "medium"
-    data_sensitivity: Literal["public", "internal", "confidential", "personal"] = "internal"
-    security_level: str = Field("general", description="관리자 정책의 보안 등급 코드")
-    consumer_group: str | None = Field(None, description="no_code: 공개 그룹 (배포 때 운영 Genie에 CAN RUN)")
-    target_workspace: str | None = Field(None, examples=["project"],
-                                         description="code·no_code: 운영 워크스페이스 (정책의 이름). 비우면 정책의 기본. SPEC.md target_workspace가 된다")
-    approvers: list[str] = Field(default_factory=list, examples=[["lead@example.com", "group:agent-approvers"]],
-                                 description="배포 요청을 승인할 사람: 이메일이나 group:<그룹>. SPEC.md approvers가 되고, 요청은 이 승인자만 승인한다")
-    location: str | None = Field(
-        None,
-        examples=["/Workspace/Users/me@example.com/aops/price-helper"],
-        description="Workspace 폴더(Git 폴더)나 UC Volume 경로. custom에서는 Sandbox가 여기서 가져간다",
-    )
+class ProjectNew(BaseModel):
+    project_id: str = Field(examples=["proj-hr-team1-0001"], description="영문 소문자로 시작·영문 소문자나 숫자로 끝, 3~63자 (영문 소문자·숫자·-·_). "
+                                                                          "권장 형식 proj-<조직>-<팀>-<식별자>")
+    display_name: str | None = Field(None, examples=["인사팀 에이전트"])
+    participants: list[str] = Field(default_factory=list, examples=[["kim@example.com", "group:hr-agents"]],
+                                    description="편집 권한(CAN_EDIT)을 줄 사용자·group:<그룹>. 만든 사람은 CAN_MANAGE")
 
 
-class ProjectSummary(BaseModel):
-    project_id: str = Field(examples=["price-helper"])
-    name: str = Field(examples=["price-helper"])
-    type: AgentType
-    edition: str = Field(examples=["dbx"])
-    harness: str = Field(examples=["claude"])
-    location: str
-    agent_id: str | None = Field(None, examples=["price-helper"], description="레지스트리의 에이전트 ID (SPEC.md)")
+class Participant(BaseModel):
+    principal: str = Field(examples=["kim@example.com", "group:hr-agents"])
+    level: Literal["CAN_EDIT", "CAN_MANAGE"]
+    members: list[str] = Field(default_factory=list, description="그룹이면 구성원")
 
 
-class Project(ProjectSummary):
-    model: str | None = Field(None, examples=["databricks-claude-sonnet-4-6"])
-    release_version: str | None = Field(None, examples=["1.2.0"], description="`[release] version`")
-    skills: list[str] = Field(default_factory=list, examples=[["pine-sql-style"]])
-    tools: list[str] = Field(default_factory=list, examples=[["system.ai.dbsql"]])
+class ParticipantsChange(BaseModel):
+    add: list[str] = Field(default_factory=list)
+    remove: list[str] = Field(default_factory=list)
 
 
-class ProjectConfig(BaseModel):
-    """`aops.toml` as JSON. Sections follow the file: agent, guardrails, session, memory, variants, release, dbx."""
-
-    config_version: int = 1
-    agent: dict[str, Any] = Field(examples=[{"harness": "claude", "model": "databricks-claude-sonnet-4-6"}])
-    guardrails: dict[str, Any] = Field(default_factory=dict, examples=[{"instructions": True, "rules": "log"}])
-    session: dict[str, Any] = Field(default_factory=dict, examples=[{"handoff_tokens": {"codex": 2000, "claude": 4000}}])
-    memory: dict[str, Any] = Field(default_factory=dict)
-    variants: list[dict[str, Any]] = Field(default_factory=list, examples=[[{"name": "codex-guard-off", "harness": "codex", "rules": "off"}]])
-    release: dict[str, Any] = Field(default_factory=dict, examples=[{"spec": "SPEC.md", "evals": "evals/datasets/main"}])
-    dbx: dict[str, Any] = Field(default_factory=dict)
+class PolicyAssign(BaseModel):
+    policy: str | None = Field(None, description="정책 이름. 비우면 조직 기본 정책")
 
 
-class ConfigPatch(BaseModel):
-    """Values to change. Only given keys change; the server writes `aops.toml` and regenerates harness files."""
-
-    changes: dict[str, Any] = Field(examples=[{"guardrails.rules": "enforce", "agent.harness": "codex"}])
-
-
-ComponentKind = Literal["skill", "tool", "mcp"]
-
-
-class Component(BaseModel):
-    kind: ComponentKind
-    name: str = Field(examples=["pine-sql-style"])
-    source: str = Field(examples=["agent/skills/pine-sql-style", "main.team_skills.sql-guide", "system.ai.dbsql"])
-    publication_mode: Literal["agent", "shared_reference"] | None = Field(
-        None, description="스킬만: agent(전용, 운영 지정 때 게시) · shared_reference(공용 스킬 참조)"
-    )
-
-
-class ComponentAdd(BaseModel):
-    kind: ComponentKind
-    target: str = Field(
-        examples=["./skills/pine-sql-style", "main.team_skills.sql-guide", "system.ai.dbsql"],
-        description="스킬 폴더, 공용 스킬 UC 이름, MCP·UC function·Genie 이름",
-    )
-
-
-class ConfigureRequest(BaseModel):
-    edition: Literal["dbx", "omni", "custom"] = "dbx"
-    dry_run: bool = Field(True, description="`--dry-run`: 확인과 이전 계획만 보여준다")
-
-
-class Check(BaseModel):
-    name: str = Field(examples=["Unity Gateway Skills 프리뷰"])
-    status: Literal["ok", "warn", "fail", "off"]
-    detail: str | None = None
-    fix: str | None = Field(None, examples=["aops doctor --fix sync"])
-
-
-class ConfigureResult(BaseModel):
-    checks: list[Check]
-    providers: dict[str, str] = Field(examples=[{"trace": "dbx", "memory": "local"}], description="제안하는 `[providers]`")
-    migration: list[str] = Field(default_factory=list, examples=[["세션 3개 → Agent sessions", "평가 기록 → Databricks Experiment"]])
-
-
-@router.get("/projects", summary="프로젝트 목록", **command(None, ALL, screen="프로젝트 선택"))
-def list_projects(cursor: str | None = None, limit: int = Query(50, le=200)) -> Page[ProjectSummary]:
-    raise todo(None)
-
-
-def _server_url(request: Request) -> str:
-    host = request.headers.get("x-forwarded-host")
-    return f"https://{host}" if host else str(request.base_url).rstrip("/")
-
-
-def _spec(body: "ProjectCreate", owner: str) -> dict[str, Any]:
-    return {"agent_id": body.name, "name": body.display_name or body.name, "build_type": body.type, "owner": owner,
-            "owner_group": body.owner_group or "", "approvers": ", ".join(body.approvers), "service_criticality": body.service_criticality,
-            "data_sensitivity": body.data_sensitivity, "security_level": body.security_level, "description": body.description or "",
-            **({"target_workspace": body.target_workspace.strip()} if (body.target_workspace or "").strip() else {})}
-
-
-def template_files(body: "ProjectCreate", server: str, owner: str) -> dict[str, bytes]:
-    """The `aops init` folder for a skill or code agent, as {relative path: content}: the server address in
-    aops.toml, and SPEC.md from the screen's SPEC fields when they were given."""
-    import tempfile
-    from pathlib import Path
-
-    from ... import init
-    from ...dbx.service import ServiceError
-
-    if body.type not in ("skill", "code"):
-        raise ServiceError(400, "not_a_template", "폴더 템플릿은 스킬 기반·코드 기반입니다 (노코드는 POST /projects)", "aops init")
-    with tempfile.TemporaryDirectory() as tmp:
-        try:
-            if body.type == "code":
-                from ...dbx import code
-
-                project = init.create_code(Path(tmp), body.name, framework=body.framework, agentbricks=str(code.agentbricks_cli()),
-                                           approvers=body.approvers)
-            else:
-                project = init.create(Path(tmp), body.name, harness=body.harness, edition="dbx", approvers=body.approvers)
-        except ValueError as error:
-            raise ServiceError(400, "bad_name", "이름은 영문 소문자·숫자·하이픈 63자 이하입니다", "aops init") from error
-        toml = project.root / "aops.toml"
-        toml.write_text(toml.read_text(encoding="utf-8").replace('server = ""', f'server = "{server}"', 1), encoding="utf-8")
-        if body.description or body.approvers:  # the SPEC fields from the screen become SPEC.md
-            (project.root / "SPEC.md").write_text(init.render_spec(_spec(body, owner)), encoding="utf-8")
-        return {path.relative_to(project.root).as_posix(): path.read_bytes() for path in sorted(project.root.rglob("*")) if path.is_file()}
-
-
-_TEMPLATE = command("aops init", ALL, note="`aops init <이름> --edition dbx`와 같은 폴더를 zip으로 내준다. 받은 폴더를 PC에 풀고 고친 뒤 등록한다. 서버 주소가 aops.toml에 들어 있고, SPEC 항목(description 등)을 주면 SPEC.md가 된다. 스킬 기반·코드 기반")
-_TEMPLATE["responses"] = {200: {"content": {"application/zip": {}}, "description": "새 에이전트 폴더 zip"}, **_TEMPLATE["responses"]}
-
-
-@router.post("/projects/template", summary="새 에이전트 폴더 받기 (zip)", response_class=Response, **_TEMPLATE)
-def project_template(body: ProjectCreate, request: Request) -> Response:
-    import io
-    import zipfile
-
+def _svc(command_name: str, request: Request):
     from ..dbx import caller_of, service_for
 
-    try:
-        svc = service_for("aops init")
-    except Exception:
-        svc = None  # no registry configured (API contract only): the template needs nothing from it
-    owner = caller_of(request, svc).email if svc is not None else ""
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-        for rel, data in template_files(body, _server_url(request), owner).items():
-            zf.writestr(f"{body.name}/{rel}", data)
-    return Response(buffer.getvalue(), media_type="application/zip",
-                    headers={"Content-Disposition": f'attachment; filename="{body.name}.zip"'})
+    svc = service_for(command_name)
+    return svc, caller_of(request, svc)
 
 
-class ProjectCreated(BaseModel):
-    agent_id: str = Field(examples=["sales-genie"])
-    type: AgentType
-    location: str = Field(examples=["/Workspace/aops/no-code/sales-genie"], description="에이전트 폴더 (SPEC.md가 있는 곳)")
-    dev_space_id: str | None = Field(None, description="no_code: 개발용 Genie 스페이스")
-    genie_mode: str | None = None
-    warehouse_id: str | None = None
-    files: list[str] = Field(default_factory=list, description="skill·code: 워크스페이스에 올린 파일")
-    open_file: str | None = Field(None, examples=["agent/agent.py"], description="skill·code: 처음 열 파일 (Genie Code로 고치는 곳)")
-    links: list[Link] = Field(default_factory=list, description="Genie에서 열기·편집기에서 열기(Genie Code), 폴더 열기")
-    warnings: list[str] = Field(default_factory=list)
+@router.get("/projects", summary="프로젝트 목록", **command("aops project list", DBX, screen="프로젝트",
+            note="레지스트리의 프로젝트와, Projects 루트 아래에서 찾은 폴더(조직이 직접 만든 것). 찾은 폴더는 처음 쓸 때 등록된다"))
+def list_projects(request: Request) -> list[ProjectRow]:
+    svc, _ = _svc("aops project list", request)
+    return [ProjectRow(**{k: p.get(k) for k in ProjectRow.model_fields if k in p}) for p in svc.list_projects()]
 
 
-@router.post(
-    "/projects", status_code=201, summary="새 에이전트 만들기 (워크스페이스)",
-    **command("aops init", ALL, note=(
-        "skill·code: `aops init`과 같은 템플릿(SPEC 항목은 SPEC.md로)을 요청자의 토큰(앱의 workspace.workspace 사용자 권한 범위)으로 "
-        "요청자 폴더(`location`, 기본 /Workspace/Users/<나>/aops/<이름>)에 올린다. 이미 있는 폴더에는 쓰지 않는다. 편집기에서 열어 Genie Code로 고치고, "
-        "그 폴더에서 바로 등록한다(registrations의 workspace_path). "
-        "no_code: aops 서비스 주체가 에이전트 폴더(/Workspace/aops/no-code/<이름>)를 만들고 요청자(와 담당 팀)에게 CAN MANAGE를 준 뒤 "
-        "SPEC.md를 쓴다. 개발용 Genie는 요청자의 토큰(앱의 genie 사용자 권한 범위)으로 그 폴더에 만든다: 테이블로 새로(new), "
-        "기존 스페이스 복사(copy), 기존 스페이스 옮기기(move). 서비스 주체는 폴더에서 권한을 받아 정의를 읽는다. "
-        "레지스트리에 agents(와 노코드는 genie_agents) 행과 create 기록을 남긴다. 버전은 등록(노코드는 첫 배포 성공) 때 생긴다."
-    )),
-)
-def create_project(body: ProjectCreate, request: Request) -> ProjectCreated:
-    from ..dbx import caller_of, service_for
-
-    svc = service_for("aops init")
-    caller = caller_of(request, svc)
-    if body.type != "no_code":
-        files = template_files(body, _server_url(request), caller.email)
-        row = svc.create_in_workspace(caller, body.type, body.name, files, _spec(body, caller.email), body.location)
-        links = ([Link(label="폴더 열기", url=row["folder_url"])] if row.get("folder_url") else []) + (
-            [Link(label="편집기에서 열기 (Genie Code)", url=row["open_url"])] if row.get("open_url") else [])
-        return ProjectCreated(agent_id=row["agent_id"], type=body.type, location=row["workspace_path"], files=row["files"],
-                              open_file=row["open_file"], links=links)
-    row = svc.create_no_code(caller, body.model_dump())
-    links = [Link(label="Genie에서 열기 (개발용)", url=row["dev_url"])] if row.get("dev_url") else []
-    if row.get("folder_url"):
-        links.append(Link(label="에이전트 폴더", url=row["folder_url"]))
-    return ProjectCreated(agent_id=row["agent_id"], type="no_code", location=row["folder_path"], dev_space_id=row["dev_space_id"],
-                          genie_mode=row["genie_mode"], warehouse_id=row["warehouse_id"], links=links, warnings=row["warnings"])
+@router.post("/projects", status_code=201, summary="새 프로젝트", **command("aops project create", DBX, screen="프로젝트",
+             note="이름 규칙과 겹침(스키마 이름이 같아지는 이름 포함)을 검사한 뒤, aops 서비스 주체가 <루트>/<ID> 폴더를 만들고 만든 사람에게 "
+                  "CAN_MANAGE, 참여자에게 CAN_EDIT를 준다. 프로젝트 스키마를 만들고 참여자에게 USE CATALOG·USE SCHEMA·READ VOLUME을 준다. "
+                  "team_agents가 켜진 개발 워크스페이스에서만 만든다"))
+def create_project(body: ProjectNew, request: Request) -> ProjectRow:
+    svc, caller = _svc("aops project create", request)
+    row = svc.create_project(caller, body.project_id, body.display_name, body.participants)
+    return ProjectRow(**{k: row.get(k) for k in ProjectRow.model_fields if k in row})
 
 
-@router.get("/projects/{project_id}", summary="프로젝트 보기", **command(None, ALL))
-def get_project(project_id: str) -> Project:
-    raise todo(None)
+@router.get("/projects/{project_id}", summary="프로젝트 보기", **command("aops project show", DBX, screen="프로젝트"))
+def get_project(project_id: str, request: Request) -> ProjectRow:
+    svc, _ = _svc("aops project show", request)
+    row = svc.project_or_404(project_id)
+    return ProjectRow(**{k: row.get(k) for k in ProjectRow.model_fields if k in row})
 
 
-@router.get("/projects/{project_id}/config", summary="설정 읽기 (aops.toml)", **command(None, ALL, screen="개발 화면 설정"))
-def get_config(project_id: str) -> ProjectConfig:
-    raise todo(None)
+@router.get("/projects/{project_id}/participants", summary="참여자", **command("aops project participants", DBX, screen="프로젝트",
+            note="프로젝트 폴더에 편집 권한이 있는 사람(물려받은 권한 포함). 그룹은 구성원을 펼쳐 보여 준다"))
+def get_participants(project_id: str, request: Request) -> list[Participant]:
+    svc, _ = _svc("aops project participants", request)
+    return [Participant(**p) for p in svc.participants(project_id)]
 
 
-@router.patch(
-    "/projects/{project_id}/config",
-    summary="설정 바꾸기 (가드레일·하네스·모델 스위치)",
-    **command(None, ALL, screen="개발 화면 스위치", note="`aops.toml`을 고치면 하네스 설정 파일을 다시 만든다."),
-)
-def patch_config(project_id: str, body: ConfigPatch) -> ProjectConfig:
-    raise todo(None)
+@router.post("/projects/{project_id}/participants", summary="참여자 더하기·빼기", **command("aops project participants", DBX, screen="프로젝트",
+             note="프로젝트 관리자(폴더 CAN_MANAGE)와 관리자만. 폴더 권한과 프로젝트 스키마 읽기 권한을 함께 바꾼다"))
+def change_participants(project_id: str, body: ParticipantsChange, request: Request) -> list[Participant]:
+    svc, caller = _svc("aops project participants", request)
+    return [Participant(**p) for p in svc.set_participants(caller, project_id, body.add, body.remove)]
 
 
-@router.get("/projects/{project_id}/components", summary="스킬·도구·MCP 목록", **command(None, ALL))
-def list_components(project_id: str, kind: ComponentKind | None = None) -> list[Component]:
-    raise todo(None)
+@router.post("/projects/{project_id}/archive", summary="프로젝트 보관", **command("aops project archive", DBX, screen="프로젝트",
+             note="새 에이전트 만들기와 새 배포 요청을 막는다. 아무것도 지우지 않고, 운영 중인 에이전트는 계속 돈다. 에이전트 보관과 되돌리기는 된다"))
+def archive_project(project_id: str, request: Request) -> ProjectRow:
+    svc, caller = _svc("aops project archive", request)
+    row = svc.set_project_status(caller, project_id, archived=True)
+    return ProjectRow(**{k: row.get(k) for k in ProjectRow.model_fields if k in row})
 
 
-@router.post("/projects/{project_id}/components", status_code=201, summary="스킬·도구·MCP 추가", **command("aops add", ALL))
-def add_component(project_id: str, body: ComponentAdd) -> Component:
-    raise todo("aops add")
+@router.post("/projects/{project_id}/unarchive", summary="프로젝트 보관 풀기", **command("aops project unarchive", DBX, screen="프로젝트"))
+def unarchive_project(project_id: str, request: Request) -> ProjectRow:
+    svc, caller = _svc("aops project unarchive", request)
+    row = svc.set_project_status(caller, project_id, archived=False)
+    return ProjectRow(**{k: row.get(k) for k in ProjectRow.model_fields if k in row})
 
 
-@router.delete(
-    "/projects/{project_id}/components/{kind}/{name}", status_code=204, summary="스킬·도구·MCP 제거",
-    response_class=Response, **command("aops remove", ALL),
-)
-def remove_component(project_id: str, kind: ComponentKind, name: str) -> None:
-    raise todo("aops remove")
-
-
-@router.post("/projects/{project_id}/configure", summary="Databricks 연결 확인·에디션 이전", **command("aops configure", DBX))
-def configure(project_id: str, body: ConfigureRequest) -> ConfigureResult:
-    raise todo("aops configure")
+@router.put("/projects/{project_id}/policy", summary="프로젝트 정책 지정", **command("aops project policy", DBX, screen="관리",
+            note="관리자만. 비우면 조직 기본 정책"))
+def assign_policy(project_id: str, body: PolicyAssign, request: Request) -> ProjectRow:
+    svc, caller = _svc("aops project policy", request)
+    row = svc.assign_policy(caller, project_id, body.policy)
+    return ProjectRow(**{k: row.get(k) for k in ProjectRow.model_fields if k in row})

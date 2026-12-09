@@ -22,7 +22,7 @@ POLICY = {"workspaces": {
 def test_one_workspace_is_dev_and_target():
     spaces = Workspaces.from_policy({}, HOME)
     assert not spaces.configured
-    assert spaces.home.name == "home" and spaces.home.roles == ("dev", "target")
+    assert spaces.home.name == "home" and spaces.home.roles == ("dev", "prod")
     assert spaces.target().home and spaces.get(None).home and spaces.get("home").home
 
 
@@ -40,7 +40,7 @@ def test_listed_workspaces_take_the_roles_from_home():
 def test_the_servers_own_workspace_can_be_listed_by_name():
     spaces = Workspaces.from_policy({"workspaces": {"admin": {"host": HOME, "roles": ["target"]},
                                                     "personal": {"host": "https://personal.example.com", "roles": ["dev"]}}}, HOME)
-    assert spaces.home.name == "admin" and spaces.home.roles == ("target",)
+    assert spaces.home.name == "admin" and spaces.home.roles == ("prod",)
     assert spaces.target().home and spaces.get("home").name == "admin"
 
 
@@ -132,7 +132,8 @@ def service(policy=None, w=None):
     svc.config = Config("c.s", "wh-admin")
     svc.sql = Sql()
     svc.w = w or SimpleNamespace(config=SimpleNamespace(host=HOME))
-    svc.policy = lambda: (1, {**DEFAULT_POLICY, **(POLICY if policy is None else policy)})
+    svc.policy = lambda name=None: (1, {**DEFAULT_POLICY, **(POLICY if policy is None else policy)})
+    svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
     svc.events = []
     svc.event = lambda *args: svc.events.append(args)
     svc._event_statement = lambda agent_id, version, kind, actor, detail=None: (f"EVENT {kind}", {"v": version, "d": detail})
@@ -213,12 +214,16 @@ SPEC = nocode_files(["project.sales.orders"])["SPEC.md"].decode()
 DEFINITION = {"version": 2, "data_sources": {"tables": [{"identifier": "project.sales.orders"}]}}
 
 
+def missing(path):
+    raise FileNotFoundError(path)
+
+
 def test_no_code_is_made_in_the_requesters_dev_workspace():
     calls, sent = [], []
     personal = SimpleNamespace(
         config=SimpleNamespace(host="https://personal.example.com"),
         current_user=SimpleNamespace(me=lambda: SimpleNamespace(user_name="sp-1")),
-        workspace=SimpleNamespace(mkdirs=lambda path: calls.append(("mkdirs", path)), get_status=lambda path: SimpleNamespace(object_id=7),
+        workspace=SimpleNamespace(mkdirs=lambda path: calls.append(("mkdirs", path)), get_status=lambda path: SimpleNamespace(object_id=7) if ('mkdirs', path) in calls else missing(path),
                                   update_permissions=lambda *a, **k: calls.append(("share",)),
                                   upload=lambda path, data, format=None, overwrite=False: calls.append(("upload", path))),
         genie=SimpleNamespace(get_space=lambda *a, **k: SimpleNamespace(serialized_space="{}")))
@@ -234,7 +239,7 @@ def test_no_code_is_made_in_the_requesters_dev_workspace():
         svc.create_no_code(caller, {"name": "sales", "description": "매출", "tables": ["project.sales.orders"]})
     assert error.value.code == "no_warehouse"
     row = svc.create_no_code(caller, {"name": "sales", "description": "매출", "tables": ["project.sales.orders"], "warehouse_id": "wh-me"})
-    assert ("mkdirs", "/Workspace/aops/no-code/sales") in calls and sent[0][0] == "https://personal.example.com"
+    assert ("mkdirs", "/Workspace/Users/dev@x.com/aops/sales") in calls and sent[0][0] == "https://personal.example.com"
     genie_insert = svc.sql.atomics[0][1]
     assert "dev_workspace" in genie_insert[0] and genie_insert[1]["ws"] == "personal"
     assert row["dev_url"].startswith("https://personal.example.com/genie/rooms/")
@@ -271,7 +276,7 @@ def test_no_code_production_goes_to_the_target_workspace():
     gate = {"gate_id": "g1", "deployment_id": "d1", "agent_id": "sales", "version": "1.0.0", "decision": "approved",
             "upgrade_type": "initial", "requester": "dev@x.com", "approval_mode": "auto", "target_workspace": "project"}
     report = svc.run_no_code_deploy(gate)
-    assert ("create", "wh-p", "/Workspace/aops/no-code/_production/sales") in calls  # the target's warehouse and root
+    assert ("create", "wh-p", "/Workspace/aops/production/_no_project/sales") in calls  # the target's warehouse and root
     assert report["space_url"] == "https://project.example.com/genie/rooms/" + "p" * 32 and grants == ["p" * 32, "p" * 32]
     statements = svc.sql.atomics[0]
     pointer = next(p for s, p in statements if "agent_production" in s)
@@ -335,18 +340,26 @@ def test_admin_workspace_options_carry_over_and_are_checked():
 
     from aops.admin import parse_workspace, workspace_settings
 
-    assert parse_workspace("project=https://p.example.com;roles=dev,target;catalogs=project;warehouse=w1") == (
-        "project", {"host": "https://p.example.com", "roles": ["dev", "target"], "catalogs": ["project"], "warehouse_id": "w1"})
-    args = Namespace(workspace=["personal=personal.example.com;roles=dev"], default_target=None, workspace_secret_scope="aops", no_workspaces=False)
-    out = workspace_settings(args, {"workspaces": {"project": {"host": "https://p.example.com", "roles": ["dev", "target"]}},
-                                    "default_target": "project"})
-    assert set(out["workspaces"]) == {"project", "personal"} and out["workspaces"]["personal"]["host"] == "https://personal.example.com"
-    assert out["default_target"] == "project" and out["workspace_credentials"]["secret_scope"] == "aops"
-    kept = workspace_settings(Namespace(workspace=None, default_target=None, workspace_secret_scope=None, no_workspaces=False), out)
-    assert kept == out
-    assert workspace_settings(Namespace(workspace=None, default_target=None, workspace_secret_scope=None, no_workspaces=True), out) == {}
+    assert parse_workspace("project=https://p.example.com;roles=dev,target;team_agents;catalogs=project;warehouse=w1") == (
+        "project", {"host": "https://p.example.com", "roles": ["dev", "prod"], "team_agents": True, "catalogs": ["project"],
+                    "warehouse_id": "w1"})
+
+    def ns(**kw):
+        return Namespace(**{"workspace": None, "prod_workspace": None, "default_prod": None, "workspace_secret_scope": None,
+                            "no_workspaces": False, **kw})
+
+    old = {"workspaces": {"project": {"host": "https://p.example.com", "roles": ["dev", "target"]}}, "default_target": "project"}
+    out = workspace_settings(ns(workspace=["personal=personal.example.com;roles=dev"], workspace_secret_scope="aops"), old)
+    assert out["workspaces"] == {"project": {"host": "https://p.example.com"}, "personal": {"host": "https://personal.example.com"}}
+    assert out["roles"]["prod"] == [{"workspace": "project"}]
+    assert out["roles"]["dev"] == [{"workspace": "project", "team_agents": True}, {"workspace": "personal"}]
+    assert out["workspace_credentials"]["secret_scope"] == "aops"
+    assert workspace_settings(ns(), out) == out                     # kept as it is, already in the current form
+    assert workspace_settings(ns(no_workspaces=True), out) == {}
     with pytest.raises(SystemExit):
-        workspace_settings(Namespace(workspace=None, default_target="personal", workspace_secret_scope=None, no_workspaces=False), out)
+        workspace_settings(ns(default_prod="personal"), out)       # personal has no prod role
+    prod_only = workspace_settings(ns(prod_workspace="https://prod.example.com"), {})
+    assert prod_only == {"workspaces": {"prod": {"host": "https://prod.example.com"}}, "roles": {"prod": [{"workspace": "prod"}]}}
 
 
 def test_the_cli_names_its_workspace_for_a_server_outside_apps(monkeypatch):
@@ -362,3 +375,29 @@ def test_the_cli_names_its_workspace_for_a_server_outside_apps(monkeypatch):
     assert outside_apps._headers() == {"Authorization": "Bearer t", "X-Aops-Workspace": "https://personal.example.com"}
     app = client_mod.Server(url="https://aops-server-1.aws.databricksapps.com", profile="p")
     assert app._headers() == {"Authorization": "Bearer t"}
+
+
+def test_roles_point_at_listed_workspaces_and_team_agents_default_off():
+    policy = {"workspaces": {"team": {"host": "https://team.example.com"}, "mine": {"host": "https://mine.example.com"}},
+              "roles": {"dev": [{"workspace": "team", "team_agents": True}, {"workspace": "mine"}],
+                        "prod": [{"workspace": "team", "catalogs": ["project"], "warehouse": "w1"}]}}
+    spaces = Workspaces.from_policy(policy, HOME)
+    assert spaces.configured
+    assert spaces.home.roles == ()                       # the server's workspace keeps only control
+    assert spaces.allows_team("team") and not spaces.allows_team("mine")
+    assert spaces.target().name == "team" and spaces.target().catalogs == ("project",) and spaces.target().warehouse_id == "w1"
+
+
+def test_all_roles_on_the_servers_workspace_is_one_workspace():
+    policy = {"workspaces": {"admin": {"host": HOME}},
+              "roles": {"dev": [{"workspace": "admin", "team_agents": True}], "prod": ["admin"]}}
+    spaces = Workspaces.from_policy(policy, HOME)
+    assert not spaces.configured                          # same as no settings
+    assert spaces.home.roles == ("dev", "prod") and spaces.allows_team(None)
+    assert Workspaces.from_policy(None, HOME).allows_team(None)
+
+
+def test_unknown_role_and_workspace_are_reported():
+    from aops.workspaces import check_entries
+    problems = check_entries({"team": {"host": "https://team.example.com"}}, {"control": ["team"], "dev": ["nowhere"]})
+    assert any("control" in p for p in problems) and any("nowhere" in p for p in problems)

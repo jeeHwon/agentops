@@ -171,7 +171,8 @@ def test_versions_that_missed_git_go_first_in_order():
 
 def test_no_git_in_the_policy_means_nothing_happens():
     svc = object.__new__(Service)
-    svc.policy = lambda: (1, {"validation_mode": "mandatory"})
+    svc.policy = lambda name=None: (1, {"validation_mode": "mandatory"})
+    svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
     assert svc.sync_git("a", "dev@x.com") is None and svc.git_production("a", "1.0.0", "dev@x.com") is None
 
 
@@ -218,7 +219,8 @@ def test_cli_inside_a_notebook_exchanges_the_notebook_login(monkeypatch):
     monkeypatch.setattr(client, "notebook_app_token", lambda audience: asked.append(audience) or "tok")
     server = client.Server()
     assert server.url == "https://aops-server-1.aws.databricksapps.com" and server.profile is None
-    assert server._headers() == {"Authorization": "Bearer tok"} and server._headers() == {"Authorization": "Bearer tok"}
+    want = {"Authorization": "Bearer tok", "X-Aops-Client": "notebook"}  # Genie Code: the server takes no deploy request from it
+    assert server._headers() == want and server._headers() == want
     assert asked == ["app-aud"]  # exchanged once per command
 
 

@@ -21,14 +21,16 @@ def cmd_init(args: argparse.Namespace) -> int:
         if not shutil.which("agentbricks"):
             print("aops: 코드 기반은 Agent Bricks CLI가 필요합니다: uv tool install databricks-agentbricks", file=sys.stderr)
             return 2
-        project = init.create_code(Path.cwd(), args.name, framework=args.framework, approvers=args.approver)
+        project = init.create_code(Path.cwd(), args.name, framework=args.framework, approvers=args.approver,
+                                   scope=args.scope, project=args.project)
         print(f"created {project.root} (Agent Bricks {args.framework} 프로젝트 + aops.toml·SPEC.md)")
         print(f"next: cd {args.name} → SPEC.md의 description, agent/agent.py를 고친 뒤 agentbricks dev로 시험, aops register")
         return 0
     if args.type == "no-code":
         return init_no_code(args)
     harness.get(args.harness)  # fail early on an unknown harness
-    project = init.create(Path.cwd(), args.name, harness=args.harness, edition=args.edition, approvers=args.approver)
+    project = init.create(Path.cwd(), args.name, harness=args.harness, edition=args.edition, approvers=args.approver,
+                          scope=args.scope, project=args.project)
     print(f"created {project.root}")
     for folder in project.skill_folders():
         note = "  (템플릿: 폴더 이름과 SKILL.md를 내 스킬로 바꿔 쓰세요)" if folder.name == init.TEMPLATE_SKILL else ""
@@ -147,7 +149,10 @@ def parser() -> argparse.ArgumentParser:
     init_.add_argument("name")
     init_.add_argument("--type", choices=["skill", "code", "no-code"], default="skill")
     init_.add_argument("--harness", default="claude", help="기본 하네스 (claude, codex)")
-    init_.add_argument("--edition", choices=["local", "dbx", "omni", "custom"], default="local")
+    init_.add_argument("--edition", choices=["local", "dbx", "omni"], default="local")
+    init_.add_argument("--scope", choices=["personal", "team"], default="personal",
+                       help="개인용(혼자 개발·시험, 등록·배포 없음) 또는 조직용(프로젝트 안, 등록·배포)")
+    init_.add_argument("--project", help="조직용이면 속할 프로젝트 ID")
     init_.add_argument("--approver", action="append", default=[],
                        help="배포 요청을 승인할 사람: 이메일이나 group:<그룹> (여러 번). SPEC.md approvers가 된다")
     init_.add_argument("--framework", choices=list(init.FRAMEWORKS), default=init.FRAMEWORKS[0],
@@ -179,7 +184,7 @@ def parser() -> argparse.ArgumentParser:
     new = actions.add_parser("new", help="새 세션 시작")
     new.add_argument("--harness")
 
-    serve = sub.add_parser("serve", help="aops API 서버 (custom 에디션, /api/v1/docs)")
+    serve = sub.add_parser("serve", help="aops API 서버 (DBX, /api/v1/docs)")
     serve.add_argument("--host", default="127.0.0.1", help="기본 127.0.0.1 (이 PC에서만)")
     serve.add_argument("--port", type=int, default=8000)
     serve.add_argument("--cors-origin", action="append", help="브라우저에서 직접 부를 화면 주소 (여러 번 가능)")

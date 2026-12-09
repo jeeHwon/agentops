@@ -1,13 +1,20 @@
-# 프로젝트 폴더와 aops.toml
+# 에이전트 폴더
 
-[README](../README.md) · [개요](overview.md) · [명령어](commands.md) · [프로젝트 폴더](project.md) · [레지스트리·승인](registry.md) · [API](api.md) · [console](console.md) · [앱 밖에 띄우기](container.md) · [여러 워크스페이스](workspaces.md)
+[README](../README.md) · [개요](overview.md) · [명령어](commands.md) · [에이전트 폴더](project.md) · [레지스트리·정책·승인](registry.md) · [API](api.md) · [console](console.md) · [앱 밖에 띄우기](container.md) · [여러 워크스페이스](workspaces.md)
 
-## 지금 `aops init`이 만드는 폴더 (스킬 기반)
+모든 종류에 `SPEC.md`와 `aops.toml`이 있습니다. 폴더가 어디에 생기는지는 개인용·조직용이 정합니다.
+
+| 구분 | 폴더 |
+| --- | --- |
+| 개인용 | `/Workspace/Users/<나>/aops/<에이전트>` (PC에서 `aops init`으로 만들면 그 자리) |
+| 조직용 | `<Projects 루트>/<프로젝트>/<에이전트>` (기본 루트 `/Workspace/aops/projects`) |
+
+## 스킬 기반
 
 ```text
 my-agent/
 ├── README.md                 [안내] 폴더 구조, 고칠 곳, 쓰는 법
-├── SPEC.md                   [고침] 에이전트 설명서 (레지스트리에 들어가는 값)
+├── SPEC.md                   [고침] 에이전트 명세 (레지스트리에 들어가는 값)
 ├── aops.toml                 [고침] aops 설정
 ├── agent/
 │   ├── instructions.md       [고침] 하네스 공통 지시
@@ -15,122 +22,84 @@ my-agent/
 │       └── my-skill/
 │           └── SKILL.md      [고침] 스킬 템플릿: 폴더 이름과 내용을 내 스킬로
 ├── evals/
-│   └── questions.yaml        [고침] 평가셋: 질문과 정답(expected)이나 판정 기준(guideline). 배포 전 Gate가 씀
+│   └── questions.yaml        [고침] 평가 문항: 질문과 정답(expected)이나 판정 기준(guideline)
 ├── .gitignore                runs/, .aops/
-├── CLAUDE.md  AGENTS.md      [aops] Claude Code·Codex용 지시 (instructions.md 전체 사본)
+├── CLAUDE.md  AGENTS.md      [aops] Claude Code·Codex용 지시 (instructions.md 사본)
 ├── .claude/skills/           [aops] Claude Code용 스킬 사본
 ├── .agents/skills/           [aops] Codex용 스킬 사본
 ├── runs/                     [aops] 세션·턴·원본 이벤트 (SQLite)
 └── .aops/                    [aops] 인계 파일, 설정 생성 기록
 ```
 
-- **[고침]** 사람이 고치는 원본입니다. **[aops]**는 aops가 원본에서 만듭니다.
-- `aops run` 직전마다 aops가 원본(`agent/instructions.md`, `agent/skills/`)에서 하네스 설정을 다시 맞춥니다. 사본을 손으로 고치면 덮어쓰지 않고 알려 줍니다.
-- `aops register`의 버전 zip에는 원본만 들어갑니다. 하네스 설정(`CLAUDE.md`·`AGENTS.md`·`.claude/`·`.agents/`·`.codex/`)과 기록(`runs/`·`.aops/`)은 빼고, 받는 쪽(`aops load`)에서 다시 만듭니다.
-- 스킬은 [Agent Skills](https://agentskills.io) 형식입니다. 폴더 이름이 스킬 이름이고, `SKILL.md`의 `name`은 폴더 이름과 같아야 합니다. 하네스는 `description`을 보고 언제 이 스킬을 쓸지 고릅니다.
-- 템플릿(`my-skill`, SPEC·스킬의 템플릿 description)을 그대로 두면 `aops run`은 되지만 셀프 체크(`aops validate`)에서 ERROR로 나오고 배포 전 평가(Gate)에서 반려됩니다. 지시·스킬 본문·SPEC 본문·평가셋이 템플릿 그대로면 WARN입니다. 규칙 전체: [셀프 체크 규칙](validate.md).
-- 평가셋 `evals/questions.yaml`은 질문마다 `id`·`text`와 `expected`(정답으로 볼 답)나 `guideline`(판정 기준)을 한 줄씩 씁니다. 배포 전 평가(Gate)가 질문마다 에이전트의 지시·스킬을 받은 모델로 답하고 판정 모델로 채점해, 정확도가 SPEC 중요도별 기준(high 90%·medium 85%·low 80%) 이상이어야 통과합니다. 템플릿 질문만 있으면 반려됩니다.
-- 이 폴더에서 `claude`·`codex`를 직접 실행해도 같은 지시와 스킬을 씁니다. 다만 aops 세션 기록과 trace는 `aops run`일 때만 남습니다.
-- `aops run`(Claude)은 기본으로 이 폴더의 설정만 읽어서, 개발자 PC가 달라도 같은 에이전트가 같게 동작합니다. 개인 MCP 서버 등을 함께 쓰려면 `[agent] user_settings = true`로 켭니다. 회사 관리 설정(모델 경로 등)은 늘 적용됩니다.
+- **[고침]**은 사람이 고치는 원본이고, **[aops]**는 aops가 원본에서 만듭니다. `aops run` 직전마다 원본에서 하네스 설정을 다시 맞춥니다.
+- 버전 zip에는 원본만 들어갑니다. 하네스 설정과 기록(`runs/`·`.aops/`)은 빼고, 받는 쪽(`aops load`)에서 다시 만듭니다.
+- 스킬은 [Agent Skills](https://agentskills.io) 형식입니다. 폴더 이름이 스킬 이름이고, `SKILL.md`의 `name`은 폴더 이름과 같아야 합니다.
+- 운영에 나갈 때 스킬 폴더마다 UC 스킬 `<프로젝트 카탈로그>.<프로젝트 스키마>.<에이전트 ID>__<스킬>`이 생기고, 내용은 늘 운영 버전입니다. 지시문은 UC 스킬이 아니라 버전 zip에만 있습니다.
+- 템플릿(`my-skill`, 템플릿 설명)을 그대로 두면 셀프 체크에서 ERROR이고 평가에서 반려됩니다. 규칙 전체: [셀프 체크 규칙](validate.md).
+- 평가 문항은 질문마다 `id`·`text`와 `expected`나 `guideline`을 씁니다. 평가가 에이전트의 지시·스킬을 받은 모델로 답하고 판정 모델로 채점합니다. 정확도 기준은 SPEC 중요도별(high 90%·medium 85%·low 80%)이고, 미달은 반려하지 않고 승인자에게 보여 줍니다.
 
-### `SPEC.md`
+## 코드 기반 (Agent Bricks)
+
+Agent Bricks 템플릿(`agent.toml`, `app.yaml`, `pyproject.toml`, `agent/`, `runtime/`, `ui/`, `tests/`)에 `SPEC.md`와 `aops.toml`이 더해진 폴더입니다.
+
+- `agent.toml`의 `[[tools]]`에 선언한 도구(`uc_function`·`mcp`·`genie_agent`·`genie_one`·`sandbox`)는 정책의 허용 목록과 대조합니다. 운영 반영 때 Agent Bricks가 `auth = "app"`인 도구의 권한을 aops 서비스 주체 권한으로 운영 앱에 주므로, 평가가 그 도구가 운영 워크스페이스에 있는지 미리 봅니다.
+- 코드에만 있는 도구(`agent/tools/`의 함수, `agent/mcps.py`의 주소, 직접 부르는 API)는 목록으로 보여 줍니다(기본 WARN).
+- 쓰는 모델(`[experimental.model_services]`, 코드 안의 모델 이름)은 정책의 허용 모델과 대조합니다.
+- 개발 앱(`agent-bricks-<ID>-dev`)과 운영 앱(`agent-bricks-<ID>`)은 이 폴더의 원본을 고치지 않고 사본의 `app.yaml`에 추적 실험과 aops 트레이스 키(`AOPS_*`)를 넣어 배포합니다. 개발 실험은 에이전트 폴더의 `dev-traces`이고, aops 서비스 주체가 쓸 수 없는 개인 폴더면 서비스 주체 홈에 두고 담당자·협업자가 읽습니다.
+
+## 노코드 (Genie Agent)
+
+폴더에는 `SPEC.md`와 개발용 Genie(폴더 안의 객체)가 있습니다. 등록하면 aops가 개발용 Genie의 지금 정의를 JSON(`genie/space.json`)으로 떠서 `SPEC.md`·`aops.toml`과 함께 버전 zip으로 둡니다. 운영용 Genie는 프로젝트 폴더가 아니라 운영 워크스페이스의 `/Workspace/aops/production/<프로젝트>/<에이전트>`에 aops 서비스 주체가 만듭니다.
+
+## `SPEC.md`
 
 ```yaml
 ---
-agent_id: my-agent
-name: my-agent
-build_type: skill
-owner:                         # 비우면 처음 등록한 사람
-owner_group:                   # 담당 팀. 팀원 누구나 새 버전 등록·배포 요청
-approvers:                     # 배포 요청을 승인할 사람: 이메일·group:<그룹>, 쉼표로. 있으면 이 승인자만 리포트를 보고 승인 (자동 승인 안 함)
+agent_id: price-helper
+name: 가격 도우미
+build_type: skill              # skill | code | no_code
+scope: team                    # personal | team (만들 때 정하고 바꾸지 않음)
+project: proj-hr-team1-0001    # team일 때 속한 프로젝트
+owner:                         # 담당자. 비우면 처음 등록한 사람
+owner_group:                   # 담당 팀
+approvers:                     # 지정 승인자: 이메일이나 group:<그룹>, 쉼표로
 service_criticality: medium    # low | medium | high
 data_sensitivity: internal     # public | internal | confidential | personal
-security_level: general
-description: 이 에이전트가 하는 일을 한 줄로 적습니다 (에이전트 목록에 보입니다)
+security_level: general        # 설정의 보안 등급
+consumer_group:                # (노코드) 운영 반영 때 CAN_RUN을 받을 그룹
+target_workspace:              # (코드·노코드, 선택) 운영 워크스페이스 이름. 비우면 설정의 기본
+description: 대량 구매 할인 규정으로 합계를 계산한다
 ---
 ```
 
-- `target_workspace`(코드 기반·노코드, 선택): 정책에 워크스페이스가 여럿일 때 운영 자원이 생길 운영 워크스페이스의 이름입니다. 비우면 정책의 기본입니다([여러 워크스페이스](workspaces.md)). 스킬 기반은 운영이 UC Skill이라 쓰지 않습니다.
+- 꼭 채울 항목과 허용 값은 프로젝트 정책이 더 정합니다(`spec_required`). 어기면 셀프 체크·평가 ERROR입니다.
+- 담당자와 지정 승인자는 레지스트리에 기록된 값이 기준입니다. SPEC.md에서 바꿔 등록하면 따로 보여 주고, 지금 담당자가 확인해야 반영합니다(`aops register --confirm-owner`, `aops owner-change`).
 
-### `aops.toml`
+## `aops.toml`
 
 ```toml
 config_version = 1
 
 [project]
-name = "my-agent"
-edition = "dbx"                # local | dbx | omni | custom
+name = "price-helper"
+edition = "dbx"                # local | dbx | omni
 
 [agent]
-harness = "claude"             # 새 세션의 기본 하네스 (claude | codex). 세션 중 바꾸기: aops session switch
+harness = "claude"             # (스킬) 새 세션의 기본 하네스: claude | codex
 instructions = "agent/instructions.md"
-skills = ["agent/skills/*"]    # 이 아래 스킬을 모두 씀
-user_settings = false          # true면 aops run(Claude)이 개인 설정(~/.claude의 MCP·hook·CLAUDE.md)도 읽음
+skills = ["agent/skills/*"]
+user_settings = false          # true면 aops run(Claude)이 개인 설정(~/.claude)도 읽음
 
 [session]
 handoff_tokens = { codex = 2000, claude = 4000 }   # 하네스를 바꿀 때 넘길 앞 대화의 크기
 
-[dbx]                          # dbx 에디션일 때만 생김
-profile = ""                   # Databricks CLI 프로필. 환경변수 AOPS_PROFILE이 먼저
-server = ""                    # aops 서버 주소 (https://<app>.databricksapps.com). 환경변수 AOPS_SERVER가 먼저
-trace = true                   # aops run마다 개발 trace를 MLflow 실험에 남김
+[dbx]
+profile = ""                   # Databricks CLI 프로필. 환경 변수 AOPS_PROFILE이 먼저
+server = ""                    # aops 서버 주소. 환경 변수 AOPS_SERVER가 먼저
+trace = true                   # aops run마다 개발 트레이스를 남김
 experiment = ""                # 비우면 /Users/<나>/aops/<이름>
 ```
 
-## 설계상 더 생길 것
-
-아래는 설계한 전체 구성입니다. 위에 없는 파일·키는 아직 만들지 않습니다.
-
-```text
-my-agent/
-├── pyproject.toml  uv.lock   aops·하네스·상위 SDK 버전 고정
-├── agent/tools.toml          MCP 서버·도구 선언
-├── guardrails/
-│   ├── rules.toml            2층 규칙
-│   └── redteam.yaml          가드레일 시험 사례
-├── evals/datasets/           정답이 있는 평가 데이터
-├── memory/                   장기 메모리 (Markdown, 승인된 항목만)
-├── .codex/                   Codex 프로젝트 설정
-├── agent.toml                (코드 기반) Agent Bricks 프로젝트 선언
-├── runtime/                  (코드 기반) DurableAgentServer 진입점
-└── databricks.yml            (코드 기반) 번들
-```
-
-```toml
-[agent]
-model = "<model-name>"         # dbx에서는 Unity Gateway Model service 이름
-tools = "agent/tools.toml"
-
-[guardrails]                   # 개발 중 시험용 스위치. 언제든 끄고 켤 수 있다
-instructions = true            # 1층 지시
-rules = "log"                  # 2층 규칙: off | log | enforce
-gateway = false                # Unity Gateway 서비스 정책 (dbx 이상)
-judge = "off"                  # 3층 판정 (Gateway를 쓰지 않을 때)
-
-[session]
-capture_terminal = true        # 터미널에서 직접 쓴 하네스 세션도 기록
-summarizer = "rules"           # rules | next-harness | <model-name>
-
-[memory]
-long_term = true
-review_writes = true           # 메모리 변경은 사용자 승인 후 반영
-harness_memory = "keep"        # 하네스 자체 메모리: keep | import | off
-
-[[variants]]                   # 배치 비교용 구성. 지정하지 않은 값은 위 설정을 따른다
-name = "codex-guard-off"
-harness = "codex"
-rules = "off"
-
-[release]                      # 등록·배포할 구성
-spec = "SPEC.md"
-evals = "evals/datasets/main"
-
-[release.guardrails]           # 운영에서 켜 둘 가드레일. 개발 중 [guardrails]와 별개
-rules = "enforce"
-gateway_policies = ["pii", "jailbreak"]
-
-[dbx]
-gateway = true                 # 모델 호출을 Unity Gateway로
-```
-
-노코드 에이전트(Genie Agent)는 이 폴더에 정의를 두지 않습니다. Genie 화면에서 만들고 고치며, aops는 배포 요청 때 정의를 스냅샷으로 떠서 평가(정의 규칙·벤치마크)하고 배포합니다.
+- 노코드 폴더의 `aops.toml`에는 `[agent] build_type = "no_code"`가 있습니다. 종류는 SPEC.md의 `build_type`이 정합니다.
+- `edition = "custom"`으로 된 예전 폴더는 `dbx`로 읽습니다.
+- `aops run`의 트레이스에는 `aops.agent_id`·`aops.version`(`dev`)·`aops.project`·`aops.scope`·`aops.build_type`·`aops.env`·`aops.workspace` 키가 붙습니다.

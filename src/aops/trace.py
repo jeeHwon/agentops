@@ -48,6 +48,21 @@ def token_usage(usage: dict[str, Any]) -> dict[str, int] | None:
     return out if out["total_tokens"] else None
 
 
+def aops_keys(project: Project) -> dict[str, str]:
+    """The aops keys every trace carries (the same in the console's experiments and in the center)."""
+    spec = {}
+    try:
+        from .package import front_matter
+
+        spec = front_matter((project.root / "SPEC.md").read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    scope = str(spec.get("scope") or "personal")
+    return {"aops.agent_id": project.name or "", "aops.version": "dev", "aops.project": str(spec.get("project") or "") if scope == "team" else "",
+            "aops.scope": scope, "aops.build_type": "skill", "aops.env": "local" if project.edition == "local" else "dev",
+            "aops.workspace": str(project.dbx.get("workspace") or "")}
+
+
 def price_name(model: str | None) -> str | None:
     """The model name MLflow prices by: Databricks system models drop their `system.ai.` prefix."""
     return model.removeprefix("system.ai.") if model else None
@@ -94,7 +109,7 @@ def export_turn(project: Project, turn: dict[str, Any]) -> dict[str, str] | None
             inputs={"prompt": turn["prompt"]},
             attributes={"agentops.harness": turn["harness"], "agentops.harness_version": turn["harness_version"],
                         "agentops.handoff_turns": turn["handoff_turns"], "agentops.model": model or "-"},
-            tags={"agentops.agent_id": project.name or "", "agentops.session_id": turn["session"],
+            tags={**aops_keys(project), "agentops.agent_id": project.name or "", "agentops.session_id": turn["session"],
                   "agentops.turn_id": str(turn["turn"]), "agentops.harness": turn["harness"],
                   "agentops.skills": ",".join(dict.fromkeys(skills)) or "-", "agentops.handoff_turns": str(turn["handoff_turns"]),
                   "agentops.model": model or "-"},

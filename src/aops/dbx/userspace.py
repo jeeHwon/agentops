@@ -17,7 +17,7 @@ import urllib.parse
 from typing import Any
 
 from .. import package
-from .base import AGENT_ID, Caller, ServiceError
+from .base import AGENT_COLUMNS, AGENT_ID, Caller, ServiceError
 
 WORKSPACE_SCOPE = "workspace.workspace"
 MAX_FILES = 2000
@@ -74,18 +74,32 @@ class UserSpaceMixin:
     # ── create ──────────────────────────────────────────────────────────────
 
     def create_in_workspace(self, caller: Caller, kind: str, name: str, files: dict[str, bytes], spec: dict[str, Any],
-                            location: str | None = None) -> dict[str, Any]:
-        """The template into the requester's folder (never over an existing one), then the agent row."""
+                            location: str | None = None, scope: str = "personal", project_id: str | None = None,
+                            collaborators: list[str] | None = None) -> dict[str, Any]:
+        """The template into the requester's folder (never over an existing one), then the agent row.
+
+        Personal: `/Workspace/Users/<me>/aops/<name>` (or a folder the requester names), in any development workspace.
+        Team: `<project folder>/<name>`, only in a development workspace that takes team agents; the collaborators are
+        participants of the project (the maker always is one)."""
         if not AGENT_ID.match(name):
             raise ServiceError(400, "bad_agent_id", "에이전트 이름은 영문 소문자·숫자·하이픈 63자 이하입니다 (첫 글자는 영문 소문자·숫자)", "aops init")
         if self.agent(name):
-            raise ServiceError(409, "exists", f"이미 있는 에이전트입니다: {name}", "aops init")
+            raise ServiceError(409, "exists", f"이미 있는 에이전트 ID입니다: {name}. 보관한 에이전트의 ID도 다시 쓰지 않습니다", "aops init")
         if not caller.token:
             raise ServiceError(401, "no_user_token", "내 권한으로 워크스페이스를 다룰 토큰이 없습니다", "aops init")
+        if scope not in ("personal", "team"):
+            raise ServiceError(400, "bad_scope", "개인용(personal)이나 조직용(team)을 고릅니다", "aops init")
         ws = self.require_dev(caller, "aops init")
         if spec.get("target_workspace"):
             self.target_of(spec, kind)  # a production workspace of the policy, or 409 now rather than at the deploy request
-        target = check_location(location or f"/Workspace/Users/{caller.email}/aops/{name}")
+        if scope == "team":
+            project = self.team_agent_project(caller, project_id, "aops init")
+            people = self.team_collaborators(caller, project["project_id"], collaborators, "aops init")
+            spec = {**spec, "scope": "team", "project": project["project_id"], "collaborators": people}
+            target = f"{project['folder_path']}/{name}"
+        else:
+            spec = {**spec, "scope": "personal"}
+            target = check_location(location or f"/Workspace/Users/{caller.email}/aops/{name}")
         if self._status(caller, target):
             raise ServiceError(409, "folder_exists", f"이미 있는 폴더입니다: {target}. 다른 위치를 적거나 그 폴더를 지운 뒤 다시 하세요", "aops init")
         kept = {rel: data for rel, data in files.items() if package.included(rel)}
@@ -99,16 +113,17 @@ class UserSpaceMixin:
                            f"{rel} 올리기")
         links = self.workspace_links(caller, target, kept)
         self.sql.atomic([
-            (f"INSERT INTO {self.sql.table('agents')} VALUES (:id, :name, :desc, :type, :owner, :group, :crit, :sens, :sec, "
-             "'registered', parse_json(:spec), :by, current_timestamp(), current_timestamp())",
+            (f"INSERT INTO {self.sql.table('agents')} {AGENT_COLUMNS} VALUES (:id, :name, :desc, :type, :owner, :group, :crit, :sens, :sec, "
+             "'registered', parse_json(:spec), :by, current_timestamp(), current_timestamp(), :project, :scope, from_json(:collab, 'array<string>'))",
              {"id": name, "name": spec.get("name") or name, "desc": spec.get("description"), "type": kind, "owner": caller.email,
               "group": spec.get("owner_group") or None, "crit": spec.get("service_criticality") or "medium",
               "sens": spec.get("data_sensitivity") or "internal", "sec": spec.get("security_level") or "general",
-              "spec": spec, "by": caller.email}),
+              "spec": spec, "by": caller.email, **self.agent_placement(spec, caller)}),
             self._event_statement(name, None, "create", caller.email, {**links, "build_type": kind, "files": len(kept),
+                                                                       "scope": spec["scope"], "project": spec.get("project"),
                                                                        **({"workspace": ws.name} if self.workspaces().configured else {})}),
         ])
-        return {"agent_id": name, "type": kind, "files": sorted(kept), **links}
+        return {"agent_id": name, "type": kind, "files": sorted(kept), "scope": spec["scope"], "project": spec.get("project"), **links}
 
     def workspace_links(self, caller: Caller, root: str, files: dict[str, bytes]) -> dict[str, Any]:
         """The folder and its first file in the workspace UI (the editor opens with the Genie Code panel)."""

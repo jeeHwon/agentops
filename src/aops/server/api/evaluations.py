@@ -19,19 +19,19 @@ class MemoryItem(BaseModel):
     created_at: datetime
 
 
-@router.get("/projects/{project_id}/memory", summary="장기 메모리 보기·검색", **command("aops memory list|search", ALL))
-def list_memory(project_id: str, status: Literal["proposed", "accepted"] | None = None, q: str | None = None) -> Page[MemoryItem]:
+@router.get("/agents/{agent_id}/memory", summary="장기 메모리 보기·검색", **command("aops memory list|search", ALL))
+def list_memory(agent_id: str, status: Literal["proposed", "accepted"] | None = None, q: str | None = None) -> Page[MemoryItem]:
     raise todo("aops memory list|search")
 
 
-@router.post("/projects/{project_id}/memory/{memory_id}/accept", summary="메모리 제안 승인", **command("aops memory accept", ALL))
-def accept_memory(project_id: str, memory_id: str) -> MemoryItem:
+@router.post("/agents/{agent_id}/memory/{memory_id}/accept", summary="메모리 제안 승인", **command("aops memory accept", ALL))
+def accept_memory(agent_id: str, memory_id: str) -> MemoryItem:
     raise todo("aops memory accept")
 
 
 @router.delete(
-    "/projects/{project_id}/memory/{memory_id}", status_code=204, response_class=Response,
+    "/agents/{agent_id}/memory/{memory_id}", status_code=204, response_class=Response,
     summary="메모리 지우기", **command("aops memory forget", ALL),
 )
-def forget_memory(project_id: str, memory_id: str) -> None:
+def forget_memory(agent_id: str, memory_id: str) -> None:
     raise todo("aops memory forget")

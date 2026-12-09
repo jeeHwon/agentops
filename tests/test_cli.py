@@ -57,7 +57,7 @@ def test_admin_setup_adds_user_scopes_with_an_app_update_and_checks_them(capsys)
     assert calls[0] == ("aops-server", "user_api_scopes", wanted)
     out = capsys.readouterr().out
     assert state["scopes"] == wanted and "catalog.tables:read" in wanted and "sql:read" in wanted
-    assert "더함: genie, workspace.workspace, catalog.catalogs:read" in out and "다시 열어 동의" in out
+    assert "더함: genie, workspace.workspace, apps, catalog.catalogs:read" in out and "다시 열어 동의" in out
 
     state["scopes"] = ["files"]
     original = admin.USER_SCOPES
@@ -87,7 +87,7 @@ def test_a_notebook_sends_its_own_token_to_a_server_outside_apps(monkeypatch):
     monkeypatch.setattr(client, "in_notebook", lambda: True)
     monkeypatch.setattr(client, "notebook_app_token", lambda audience: pytest.fail("no app token exchange outside Apps"))
     server = client.Server(url="https://aops.example.com")
-    assert server._headers() == {"Authorization": "Bearer notebook-token"} and made == [None]
+    assert server._headers() == {"Authorization": "Bearer notebook-token", "X-Aops-Client": "notebook"} and made == [None]
 
 
 def test_a_server_that_does_not_answer_is_one_line(monkeypatch):
@@ -103,3 +103,10 @@ def test_a_server_that_does_not_answer_is_one_line(monkeypatch):
     monkeypatch.setattr(server, "_headers", lambda: {})
     with pytest.raises(ValueError, match="aops 서버에 닿지 못했습니다"):
         server.request("GET", "/meta/version")
+
+
+def test_old_custom_edition_reads_as_dbx():
+    from aops.project import edition_of
+    assert edition_of("custom") == "dbx"
+    assert edition_of(None) == "local"
+    assert edition_of("omni") == "omni"

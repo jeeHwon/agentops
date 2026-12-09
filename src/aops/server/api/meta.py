@@ -19,7 +19,7 @@ class Health(BaseModel):
 class Version(BaseModel):
     aops: str = Field(examples=["0.1.0.dev0"])
     api: str = Field("v1", examples=["v1"])
-    edition: str = Field(examples=["custom"])
+    edition: str = Field(examples=["dbx"])
 
 
 class Me(BaseModel):
@@ -29,7 +29,7 @@ class Me(BaseModel):
     login: Literal["apps", "oauth", "token", "local"] | None = Field(
         None, description="이 요청이 들어온 길: apps(Databricks Apps), oauth(이 서버의 로그인, 로그아웃 가능), token(bearer), local(PC 프로필)")
     workspace: dict[str, Any] | None = Field(
-        None, description="이 요청의 토큰이 통하는 워크스페이스 {name, host, roles(dev·target), catalogs, warehouse_id, home}. "
+        None, description="이 요청의 토큰이 통하는 워크스페이스 {name, host, roles(dev·prod), team_agents, catalogs, warehouse_id, home}. "
                           "사용자 권한 일(내 폴더·개발용 Genie)은 이 워크스페이스에서 한다")
 
 

@@ -33,7 +33,7 @@ def test_every_route_command_is_listed():
 
 
 def test_stub_returns_a_problem_with_the_command():
-    res = client.post("/api/v1/projects/p/validations", json={"mode": "job"})
+    res = client.post("/api/v1/agents/p/validations", json={"mode": "job"})
     assert res.status_code == 501
     assert res.headers["content-type"].startswith("application/problem+json")
     assert res.json()["code"] == "not_implemented"
@@ -63,3 +63,13 @@ def test_turn_stream_documents_ag_ui_events():
 def test_api_doc_is_current():
     doc = Path(__file__).resolve().parents[1] / "docs" / "api.md"
     assert doc.read_text(encoding="utf-8") == markdown(app), "run scripts/api_docs.py"
+
+
+def test_agents_and_projects_have_their_own_paths_and_the_old_ones_still_answer():
+    paths = app.openapi()["paths"]
+    for path in ("/api/v1/agents", "/api/v1/agents/template", "/api/v1/agents/{agent_id}/registrations",
+                 "/api/v1/projects", "/api/v1/projects/{project_id}/participants", "/api/v1/projects/{project_id}/archive"):
+        assert path in paths, path
+    assert "/api/v1/projects/{agent_id}/registrations" not in paths        # old path: hidden from the docs
+    old = client.post("/api/v1/projects/p/validations", json={"mode": "job"})
+    assert old.status_code == 501 and old.json()["command"] == "aops validate"   # but still served

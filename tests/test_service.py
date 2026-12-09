@@ -63,7 +63,8 @@ def gate_service(gate, policy=None, spec=None):
     svc.sql = FakeSql()
     svc.events = []
     svc.gate = lambda gate_id: dict(gate)
-    svc.policy = lambda: (1, {**DEFAULT_POLICY, **(policy or {})})
+    svc.policy = lambda name=None: (1, {**DEFAULT_POLICY, **(policy or {})})
+    svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
     svc.version = lambda agent_id, version: {"spec": spec or {}}
     svc.event = lambda agent_id, version, kind, actor, detail: svc.events.append((kind, actor))
     svc._agent_or_404 = lambda agent_id: {"agent_id": agent_id, "owner": "owner@x.com", "owner_group": "team"}
@@ -82,7 +83,7 @@ def test_optional_approval_follows_the_spec():
     personal = gate_service(GATE, spec={"service_criticality": "low", "data_sensitivity": "personal"})
     assert personal._auto_approval(GATE)[0] is False
     assert gate_service(GATE)._auto_approval({**GATE, "approval_mode": "auto"}) == (True, "정책의 자동 승인")
-    assert gate_service(GATE)._auto_approval({**GATE, "approval_mode": "required"}) == (False, None)
+    assert gate_service(GATE)._auto_approval({**GATE, "approval_mode": "required"}) == (False, "승인 1명")
 
 
 def test_requester_cannot_reject_and_is_told_to_cancel():
@@ -125,10 +126,11 @@ def test_optional_validation_failure_waits_for_a_person():
 def test_register_does_not_create_uc_skills(tmp_path):
     from aops import init, package
 
-    project = init.create(tmp_path, "agent-x", edition="dbx")
+    project = init.create(tmp_path, "agent-x", edition="dbx", scope="team", project="proj-x")
     data = package.build(project).data
     svc = object.__new__(Service)
     svc.config = SimpleNamespace(registry="c.s", catalog="c", schema="s")
+    svc.ensure_project = lambda caller, project_id: {"schema_full_name": "c.s"}
     svc.sql = FakeSql()
     svc.w = SimpleNamespace(files=SimpleNamespace(upload=lambda *a, **k: None),
                             ai_gateway=SimpleNamespace(create_skill=lambda *a, **k: pytest.fail("created at register")))
@@ -207,7 +209,7 @@ def test_a_second_request_says_which_one_is_open():
 def registered(tmp_path, agent, spec_edit=None, upload_fails=False):
     from aops import init, package
 
-    project = init.create(tmp_path, "agent-x", edition="dbx")
+    project = init.create(tmp_path, "agent-x", edition="dbx", scope="team", project="proj-x")
     if spec_edit:
         spec = project.root / "SPEC.md"
         spec.write_text(spec_edit(spec.read_text(encoding="utf-8")), encoding="utf-8")
@@ -215,6 +217,7 @@ def registered(tmp_path, agent, spec_edit=None, upload_fails=False):
     deleted = []
     svc = object.__new__(Service)
     svc.config = SimpleNamespace(registry="c.s", catalog="c", schema="s")
+    svc.ensure_project = lambda caller, project_id: {"schema_full_name": "c.s"}
     svc.sql = FakeSql()
     if upload_fails:
         def fail(statements):

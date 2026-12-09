@@ -158,7 +158,8 @@ def gate_service(files, kind="skill"):
     svc.config = Config("c.s", "wh")
     svc.sql = Sql()
     svc.w = SimpleNamespace(files=SimpleNamespace(download=lambda path: SimpleNamespace(contents=io.BytesIO(data))))
-    svc.policy = lambda: (1, dict(DEFAULT_POLICY))
+    svc.policy = lambda name=None: (1, dict(DEFAULT_POLICY))
+    svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
     svc.agent = lambda a: {"agent_id": a, "build_type": kind, "owner": "dev@x.com", "owner_group": None, "spec": None}
     svc.version = lambda a, v: {"version": "1.0.0", "source_sha256": sha, "artifact_path": "/Volumes/c/s/a/1.0.0.zip"}
     run = {"validation_run_id": "r1", "agent_id": "a", "version": "1.0.0", "source_sha256": sha, "started_by": "dev@x.com",
@@ -244,8 +245,10 @@ def test_only_evaluations_with_a_report_are_reused():
 
     svc = gate_service(skill_files())
     asked = []
-    svc.sql.one = lambda statement, params=None: asked.append(statement)
-    svc._passed_evaluation("a", "1.0.0", 1)
+    svc.sql.run = lambda statement, params=None: asked.append(statement) or [
+        {"validation_run_id": "old", "prompts": '{"common": 1, "skill": 1}'}, {"validation_run_id": "now", "prompts": '{"common": 2, "skill": 1, "policy": 9}'}]
+    svc.active_prompts = lambda: {"common": {"version": 2}, "skill": {"version": 1}}
+    assert svc._passed_evaluation("a", "1.0.0", 1)["validation_run_id"] == "now"  # the admin's prompts changed since "old"
     assert WITH_REVIEW in asked[0] and "checks:review IS NOT NULL" in WITH_REVIEW
 
 

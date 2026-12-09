@@ -109,7 +109,8 @@ def service(sql=None, genie=None, workspace=None, files=None, permissions=None):
     svc.w = SimpleNamespace(config=SimpleNamespace(host="https://ws.example.com"), genie=genie, workspace=workspace,
                             files=files or Files(), permissions=permissions,
                             current_user=SimpleNamespace(me=lambda: SimpleNamespace(user_name="sp-1")))
-    svc.policy = lambda: (3, dict(DEFAULT_POLICY))
+    svc.policy = lambda name=None: (3, dict(DEFAULT_POLICY))
+    svc.settings = lambda: svc.policy()[1]  # tests keep settings and rules in one dict
     svc.events = []
     svc.event = lambda *args: svc.events.append(args)
     svc._event_statement = lambda agent_id, version, kind, actor, detail=None: (f"EVENT {kind}", {"v": version, "d": detail})
@@ -130,23 +131,17 @@ def genie_api(definition, calls):
         update_space=lambda space_id, **kw: calls.append(("update", space_id, kw.get("title"))))
 
 
-def test_first_request_snapshots_proposes_1_0_0_and_starts_the_check():
+def test_first_request_registers_the_dev_definition_then_asks_for_that_version():
     workspace = SimpleNamespace(download=lambda path: io.BytesIO(SPEC.encode()))
     svc = service(sql=Sql({"genie_agents": GENIE}), genie=genie_api(DEFINITION, []), workspace=workspace)
     svc.versions, svc.production, svc._open_gate = (lambda a: []), (lambda a: None), (lambda a: None)
-    started = []
-    svc._start_run = lambda caller, agent_id, version, sha: started.append((version, sha)) or {"validation_run_id": "r1"}
-    svc._set_gate = lambda gate_id, **values: None
-    svc._follow = lambda gate_id: None
-    svc.gate = lambda gate_id: {"gate_id": gate_id}
+    registered, asked = [], []
+    svc.register_no_code = lambda caller, agent_id, note=None: registered.append((agent_id, note)) or {"version": "1.0.0"}
+    svc.request_deploy = lambda caller, agent_id, version, reason: asked.append((version, reason))
     svc.request_no_code_deploy(Caller("dev@x.com"), AGENT, "첫 공개")
-    gate_sql, event = svc.sql.atomics[0]
-    assert gate_sql[1]["v"] == "1.0.0" and gate_sql[1]["up"] == "initial"
-    sha = event[1]["d"]["snapshot_sha256"]
-    assert started == [("1.0.0", sha)]
-    path = nocode.snapshot_path("c.s", "sales", sha)
-    assert event[1]["d"]["snapshot_path"] == path and path in svc.w.files.store
-    assert package.files_sha256(list(package.read(svc.w.files.store[path]).items())) == sha
+    assert registered == [("sales", "첫 공개")] and asked == [("1.0.0", "첫 공개")]
+    snap = svc.no_code_snapshot(AGENT)  # what register_no_code puts in the version zip
+    assert snap["path"] in svc.w.files.store and nocode.SPACE in snap["files"]
 
 
 def test_request_equal_to_production_is_refused_and_an_older_version_is_redeployed():
@@ -232,11 +227,15 @@ def test_dev_space_is_made_with_the_authors_token_only():
     assert error.value.code == "genie_failed" and error.value.status == 403  # the author's own rights: no fallback
 
 
+def missing(path):
+    raise FileNotFoundError(path)  # the workspace has no such object yet
+
+
 def test_create_writes_folder_spec_space_and_rows():
     calls = []
     workspace = SimpleNamespace(
         mkdirs=lambda path: calls.append(("mkdirs", path)),
-        get_status=lambda path: SimpleNamespace(object_id=42),
+        get_status=lambda path: SimpleNamespace(object_id=42) if ('mkdirs', path) in calls else missing(path),
         update_permissions=lambda kind, object_id, access_control_list: calls.append(("share", [a.as_dict() for a in access_control_list])),
         upload=lambda path, data, format=None, overwrite=False: calls.append(("upload", path, data.read().decode())))
     svc = service(genie=SimpleNamespace(get_space=lambda *a, **k: SimpleNamespace(serialized_space="{}")), workspace=workspace)
@@ -248,13 +247,14 @@ def test_create_writes_folder_spec_space_and_rows():
         svc.create_no_code(Caller("dev@x.com", "t"), {"name": "sales", "description": "매출", "tables": ["orders"]})
     row = svc.create_no_code(Caller("dev@x.com", "t"), {"name": "sales", "display_name": "매출", "description": "지역별 매출",
                                                          "tables": ["main.s.orders"], "owner_group": "team", "consumer_group": "analysts"})
-    assert ("mkdirs", "/Workspace/aops/no-code/sales") in calls
+    assert ("mkdirs", "/Workspace/Users/dev@x.com/aops/sales") in calls     # personal: my own folder
     share = next(c for c in calls if c[0] == "share")[1]
     assert {"user_name": "dev@x.com", "permission_level": "CAN_MANAGE"} in share and {"group_name": "team", "permission_level": "CAN_MANAGE"} in share
     spec = package.front_matter(next(c for c in calls if c[0] == "upload")[2])
     assert spec["build_type"] == "no_code" and spec["consumer_group"] == "analysts" and spec["owner"] == "dev@x.com"
     method, path, body = sent[0]
-    assert (method, path) == ("POST", "/api/2.0/genie/spaces") and body["parent_path"] == "/Workspace/aops/no-code/sales"
+    assert (method, path) == ("POST", "/api/2.0/genie/spaces") and body["parent_path"] == "/Workspace/Users/dev@x.com/aops/sales"
+    assert spec["scope"] == "personal"
     assert body["title"] == "매출 (개발)" and body["warehouse_id"] == "wh1"
     assert json.loads(body["serialized_space"])["data_sources"]["tables"] == [{"identifier": "main.s.orders"}]
     agents, genie_row, event = svc.sql.atomics[0]
