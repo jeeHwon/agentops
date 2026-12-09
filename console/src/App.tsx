@@ -16,6 +16,7 @@ import { AgentsPage } from './pages/Agents';
 import { GateDetailPage } from './pages/GateDetail';
 import { GatesPage } from './pages/Gates';
 import { NewAgentPage } from './pages/NewAgent';
+import { PolicyPage } from './pages/Policy';
 import { ProjectDetailPage, ProjectsPage } from './pages/Projects';
 import { RegisterPage } from './pages/Register';
 import { Placeholder } from './pages/Placeholder';
@@ -81,6 +82,8 @@ export function App(): JSX.Element {
           <ProjectDetailPage id={route.parts[1]} me={me} />
         ) : section === 'projects' ? (
           <ProjectsPage />
+        ) : section === 'policy' ? (
+          <PolicyPage me={me} name={route.params.get('name') || 'default'} tab={route.params.get('tab') || 'rules'} />
         ) : section === 'register' ? (
           <RegisterPage key={route.params.toString()} agent={route.params.get('agent')} genie={!!route.params.get('genie')} path={route.params.get('path')} />
         ) : section === 'new' ? (
