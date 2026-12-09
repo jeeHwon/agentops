@@ -308,8 +308,8 @@ class AgentEvent(BaseModel):
     event_id: str
     agent_id: str
     version: str | None = None
-    event_type: Literal["create", "register", "validate", "evaluate", "gate_requested", "gate_approved", "gate_rejected", "gate_canceled", "deploy",
-                        "promote", "rollback", "load", "git"]
+    event_type: str = Field(examples=["register"], description="create · register · evaluate · gate_requested · gate_approved · gate_rejected · "
+                            "gate_canceled · deploy · rollback · promote · load · git · archive · unarchive · owner_change · collaborators · dev_deploy 등")
     actor: str
     at: datetime
     detail: dict[str, Any] = Field(default_factory=dict)

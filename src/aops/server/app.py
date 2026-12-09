@@ -5,6 +5,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
@@ -16,6 +17,7 @@ from .common import NotImplementedYet, Problem, bearer
 
 PREFIX = "/api/v1"
 WEB = Path(__file__).resolve().parent / "web"
+WEB_NEXT = Path(__file__).resolve().parent / "web-next"  # the console built from console/ (React + Databricks design system)
 
 DESCRIPTION = """\
 aops의 dbx 기능을 HTTP로 엽니다. console 화면, 조직의 외부 포털, Omnigent 탭, Genie Code 스킬, CLI가 모두 이 API를 씁니다.
@@ -87,6 +89,7 @@ def create_app(*, edition: str = "dbx", cors_origins: list[str] | None = None) -
         return problem(exc.status_code, f"http_{exc.status_code}", str(exc.detail))
 
     # The console: every CLI command of the dbx edition as a screen, on this same API.
+    app.add_middleware(GZipMiddleware, minimum_size=2048)  # the console script is large; it goes compressed
     app.mount("/web", StaticFiles(directory=WEB), name="web")
 
     page = (WEB / "index.html").read_text(encoding="utf-8")
@@ -95,5 +98,15 @@ def create_app(*, edition: str = "dbx", cors_origins: list[str] | None = None) -
     @app.get("/", include_in_schema=False)
     def root() -> HTMLResponse:
         return HTMLResponse(page, headers={"Cache-Control": "no-cache"})  # assets carry the version, so a new server is never stale
+
+    if (WEB_NEXT / "index.html").is_file():
+        app.mount("/web-next", StaticFiles(directory=WEB_NEXT), name="web-next")
+        next_page = (WEB_NEXT / "index.html").read_text(encoding="utf-8")
+        next_page = next_page.replace("/web-next/app.js", f"/web-next/app.js?v={__version__}").replace(
+            "/web-next/style.css", f"/web-next/style.css?v={__version__}")
+
+        @app.get("/next", include_in_schema=False)
+        def next_root() -> HTMLResponse:
+            return HTMLResponse(next_page, headers={"Cache-Control": "no-cache"})
 
     return app

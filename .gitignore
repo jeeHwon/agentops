@@ -18,3 +18,7 @@ mlruns/
 # 잠금 파일은 아직 올리지 않는다 (만든 환경의 패키지 저장소 주소가 들어간다)
 uv.lock
 /runs/
+
+# console (React) build tools; the build output is in src/aops/server/web-next
+/console/node_modules/
+/console/package-lock.json

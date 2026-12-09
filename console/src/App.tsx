@@ -1,0 +1,77 @@
+import {
+  BookIcon,
+  ChartLineIcon,
+  FolderIcon,
+  GavelIcon,
+  RobotIcon,
+  SendIcon,
+  SparkleIcon,
+  UploadIcon,
+} from '@databricks/design-system';
+import { useEffect, useState } from 'react';
+
+import { get, type Me } from './api';
+import { AgentDetailPage } from './pages/AgentDetail';
+import { AgentsPage } from './pages/Agents';
+import { Placeholder } from './pages/Placeholder';
+import { PageTemplateMain } from './page-templates/PageTemplateMain';
+import { WorkspaceShell, type WorkspaceShellNavigationItem } from './page-templates/workspace-shell';
+import { go, useRoute } from './router';
+
+const NAVIGATION: WorkspaceShellNavigationItem[] = [
+  { id: 'agents', label: '에이전트', icon: <RobotIcon /> },
+  { id: 'projects', label: '프로젝트', icon: <FolderIcon /> },
+  { id: 'gates', label: '배포 요청', icon: <SendIcon /> },
+  { id: 'register', label: '에이전트 등록', icon: <UploadIcon />, group: '도구' },
+  { id: 'genie', label: 'Genie 점검', icon: <SparkleIcon />, group: '도구' },
+  { id: 'policy', label: '정책', icon: <GavelIcon />, group: '관리' },
+  { id: 'monitor', label: '운영 현황', icon: <ChartLineIcon />, group: '관리' },
+  { id: 'guide', label: '가이드', icon: <BookIcon />, group: '_footer' },
+];
+
+function workspaceLabel(me: Me | null): string {
+  const ws = me?.workspace;
+  if (!ws) return 'aops';
+  if (ws.name && ws.name !== 'home') return ws.name;
+  try {
+    return new URL(ws.host || '').hostname.split('.')[0];
+  } catch {
+    return 'aops';
+  }
+}
+
+export function App(): JSX.Element {
+  const route = useRoute();
+  const [me, setMe] = useState<Me | null>(null);
+  useEffect(() => {
+    get<Me>('/meta/me').then(setMe).catch(() => setMe(null));
+  }, []);
+  const section = route.parts[0] || 'agents';
+
+  return (
+    <WorkspaceShell
+      componentId="aops.shell"
+      navigation={NAVIGATION}
+      activeNavigationId={section === 'new' ? 'agents' : section}
+      onNavigationChange={(id) => go(`#/${id}`)}
+      navigationFooterGroup="_footer"
+      onNewClick={() => go('#/new')}
+      newLabel="새 에이전트"
+      logo={<span css={{ fontWeight: 600, fontSize: 'var(--db-font-size-lg, 16px)' }}>aops</span>}
+      workspaceName={workspaceLabel(me)}
+      userName={me?.user}
+      showSearch={false}
+      height="100vh"
+    >
+      <PageTemplateMain>
+        {section === 'agents' && !route.parts[1] ? (
+          <AgentsPage />
+        ) : section === 'agents' && route.parts[1] && !route.parts[2] ? (
+          <AgentDetailPage id={route.parts[1]} me={me} />
+        ) : (
+          <Placeholder route={route} />
+        )}
+      </PageTemplateMain>
+    </WorkspaceShell>
+  );
+}
