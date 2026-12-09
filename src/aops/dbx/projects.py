@@ -222,6 +222,8 @@ class ProjectsMixin:
         perms = wc.workspace.get_permissions("directories", str(project["folder_object_id"]))
         out = []
         for entry in perms.access_control_list or []:
+            if getattr(entry, "service_principal_name", None) and not (entry.user_name or entry.group_name):
+                continue  # the aops service principal (and other services) manage the folder; they are not participants
             levels = {getattr(p.permission_level, "value", p.permission_level) for p in entry.all_permissions or []}
             if not levels & set(EDIT_LEVELS):
                 continue

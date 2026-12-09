@@ -383,7 +383,7 @@ async function agentsPage(root) {
   const toFix = items.filter(needsFix).length;
   const todo = (n, label, hint, href, cls, ico) => h("a", { class: `todo ${n ? cls : "zero"}`, href },
     h("span", { class: "todo-ico" }, icon(ico, 18)), h("div", { class: "grow" }, h("div", { class: "label" }, label), h("div", { class: "n" }, n), h("div", { class: "hint" }, hint)));
-  root.replaceChildren(
+  fill(root, 
     pageHead("에이전트", "레지스트리에 있는 에이전트", [h("a", { class: "btn primary", href: "#/new" }, icon("plus"), "새 에이전트")], "aops list", "grid"),
     welcomeCard(),
     h("div", { class: "todos", "data-tour": "todos" },
@@ -544,7 +544,7 @@ async function agentPage(root, id, params) {
       if (tab === "events") pane.replaceChildren(eventsTab(await get(`/agents/${enc(id)}/events`)));
     } catch (e) { pane.replaceChildren(h("div", { class: "note bad" }, e.title || String(e))); }
   };
-  root.replaceChildren(
+  fill(root, 
     h("div", { class: "page-head" },
       h("div", { class: `head-ico kind-ico k-${kind}` }, icon(KIND_ICON[kind] || "doc", 20)),
       h("div", { class: "title" }, h("div", { class: "row" }, h("h1", {}, agent.name || agent.agent_id), kindTag(kind), badge("lifecycle", agent.lifecycle)),
@@ -1048,7 +1048,7 @@ async function gatesPage(root, params) {
     const page = await get(`/release-gates${tabs.find((t) => t[0] === tab)[2]}`);
     pane.replaceChildren(gatesTable(page, { agent: true, approve: tab === "approve" }));
   };
-  root.replaceChildren(pageHead("배포 요청함", "요청마다 평가 리포트를 보고 승인·반려합니다", [], "aops gates · approve · reject", "inbox"),
+  fill(root, pageHead("배포 요청함", "요청마다 평가 리포트를 보고 승인·반려합니다", [], "aops gates · approve · reject", "inbox"),
     h("div", { class: "card pad" }, tabBar, pane));
   await load();
 }
@@ -1123,7 +1123,7 @@ async function gatePage(root, id) {
       g.target_workspace ? [h("dt", {}, "운영 워크스페이스"), h("dd", {}, g.target_workspace)] : null,
       h("dt", {}, "결정"), h("dd", {}, g.decision_reason || (g.approved_by ? `승인 ${g.approved_by === "policy:auto" ? "정책 자동" : g.approved_by}` : "–"))),
     waiting, h("div", { class: "muted mt-s mono", style: "font-size:11.5px" }, `gate ${g.gate_id}${run ? ` · 평가 ${run.validation_run_id}` : ""}`));
-  root.replaceChildren(
+  fill(root, 
     pageHead(`${g.action === "archive" ? "보관 요청" : "배포 요청"} ${g.agent_id} ${g.version}`,
       `${g.action === "archive" ? "승인되면 운영을 내림" : UPGRADE[g.upgrade_type] || g.upgrade_type} · 요청 ${g.requester} · ${when(g.requested_at)}`, [
       h("a", { class: "btn", href: `#/agents/${enc(g.agent_id)}` }, "에이전트 보기"),
@@ -1333,7 +1333,7 @@ function registerPage(root, params) {
       h("dt", {}, "보낼 것"), h("dd", {}, "개발용 Genie의 지금 정의와 SPEC.md (aops가 떠서 JSON으로 저장)"))));
     submit.disabled = false;
   }
-  root.replaceChildren(
+  fill(root, 
     pageHead(expected ? `${expected} 새 버전 등록` : "폴더·zip 등록", genie ? "개발용 Genie의 지금 정의를 버전으로 저장합니다"
       : expected ? "작업 폴더나 PC 폴더·zip으로 새 버전을 저장합니다" : "조직용 에이전트의 PC 폴더·zip·워크스페이스 폴더를 버전으로 저장합니다", [], "aops register", "upload"),
     h("div", { class: "card pad" }, genie ? null : drop, genie ? null : wsBox, info,
@@ -1722,7 +1722,7 @@ function newPage(root, params) {
   drawScope();
   const SEC_TOUR = { 0: "new-scope", 1: "new-kind", 2: "new-basic", 3: "new-class", 4: "new-approvers", 5: "new-where" };
   const sec = (n, title, ...kids) => h("section", { class: "form-sec", "data-tour": SEC_TOUR[n] }, h("div", { class: "sec-t" }, h("span", { class: "sec-n" }, n), title), kids);
-  root.replaceChildren(
+  fill(root, 
     pageHead("새 에이전트", "종류를 고르고 SPEC 항목을 적으면 에이전트의 SPEC.md가 됩니다", [], "aops init", "plus"),
     h("div", { class: "grid new-grid" },
       h("div", { class: "card pad" },
@@ -1758,26 +1758,27 @@ async function monitorPage(root) {
     try { const r = await post("/monitor/dashboard", {}); toast("대시보드를 만들었습니다", "ok"); window.open(r.url, "_blank"); } catch (err) { fail(err); }
     e.target.disabled = false;
   } }, icon("external", 14), "사용량 대시보드 만들기") : null;
-  root.replaceChildren(
+  fill(root, 
     pageHead("운영 현황", status ? `서버 ${status.server_version} · 레지스트리 ${status.registry}` : "상태를 읽지 못했습니다", dash ? [dash] : [], "aops monitor", "live"),
-    h("div", { class: "card mt" }, h("h2", { class: "pad" }, "Job"), h("table", { class: "data" },
+    h("div", { class: "card mt" }, h("div", { class: "pad", style: "padding-bottom:0" }, h("h2", { style: "margin:0" }, "Job")), h("table", { class: "data" },
       h("thead", {}, h("tr", {}, ["Job", "마지막 실행", "결과"].map((t) => h("th", {}, t)))),
       h("tbody", {}, ((status && status.jobs) || []).map((j) => h("tr", {}, h("td", { class: "mono" }, j.name),
         h("td", {}, j.last ? h("a", { class: "ext", href: j.last.url, target: "_blank" }, when(new Date(j.last.start_time).toISOString())) : h("span", { class: "muted" }, j.job_id ? "실행 없음" : "아직 없음")),
         h("td", {}, j.last ? h("span", { class: `badge ${(RESULT[j.last.result] || ["", "plain"])[1]}` }, (RESULT[j.last.result] || [j.last.state])[0]) : "–")))))),
     status && status.stuck.length ? h("div", { class: "note warn mt" }, `한 시간 넘게 멈춘 요청 ${status.stuck.length}건: `,
       status.stuck.map((g) => h("a", { href: `#/gates/${enc(g.gate_id)}`, style: "margin-right:8px" }, `${g.agent_id} ${g.version}`))) : null,
-    h("div", { class: "card mt" }, h("h2", { class: "pad" }, "무결성 점검 (운영 자원 = 승인된 버전)"), integrity.length ? h("table", { class: "data" },
+    h("div", { class: "card mt" }, h("div", { class: "pad", style: "padding-bottom:0" }, h("h2", { style: "margin:0" }, "무결성 점검 (운영 자원 = 승인된 버전)")), integrity.length ? h("table", { class: "data" },
       h("thead", {}, h("tr", {}, ["에이전트", "버전", "결과", "다른 것", "점검"].map((t) => h("th", {}, t)))),
       h("tbody", {}, integrity.map((r) => h("tr", {}, h("td", {}, h("a", { href: `#/agents/${enc(r.agent_id)}` }, r.agent_id)), h("td", { class: "mono" }, r.version),
         h("td", {}, h("span", { class: `badge ${r.status === "ok" ? "ok" : "bad"}` }, { ok: "같음", mismatch: "다름", error: "점검 못함" }[r.status] || r.status)),
         h("td", { class: "mono" }, ((r.detail || {}).different || []).join(", ") || (r.detail || {}).error || "–"), h("td", { class: "muted" }, when(r.checked_at))))))
       : h("div", { class: "empty pad" }, "아직 점검 결과가 없습니다. 처음 운영에 내보낸 뒤 하루 한 번 돕니다.")),
-    h("div", { class: "card mt" }, h("h2", { class: "pad" }, "개발 앱 (개발이 끝나면 지울 대상)"), devApps.length ? h("table", { class: "data" },
+    h("div", { class: "card mt" }, h("div", { class: "pad", style: "padding-bottom:0" }, h("h2", { style: "margin:0" }, "개발 앱 (개발이 끝나면 지울 대상)")), devApps.length ? h("table", { class: "data" },
       h("thead", {}, h("tr", {}, ["에이전트", "개발 앱", "마지막 개발 배포", "시각"].map((t) => h("th", {}, t)))),
       h("tbody", {}, devApps.map((d) => h("tr", {}, h("td", {}, h("a", { href: `#/agents/${enc(d.agent_id)}` }, d.agent_id)),
         h("td", {}, d.app_url ? h("a", { class: "ext", href: d.app_url, target: "_blank" }, d.app_name) : h("span", { class: "mono" }, d.app_name)),
-        h("td", {}, d.status), h("td", { class: "muted" }, when(d.started_at))))))
+        h("td", {}, h("span", { class: `badge ${{ succeeded: "ok", failed: "bad" }[d.status] || "plain"}` }, { succeeded: "성공", failed: "실패", running: "진행 중" }[d.status] || d.status)),
+        h("td", { class: "muted" }, when(d.started_at))))))
       : h("div", { class: "empty pad" }, "개발 앱이 없습니다.")));
 }
 
@@ -1801,7 +1802,7 @@ async function projectsPage(root) {
       fail(e);
     }
   } }, "만들기");
-  root.replaceChildren(
+  fill(root, 
     pageHead("프로젝트", "조직용 에이전트를 묶는 폴더와 스키마. 루트 아래에 폴더를 직접 만들어도 프로젝트가 됩니다", [], "aops project list", "folder"),
     h("div", { class: "card pad" },
       h("h2", {}, "새 프로젝트"),
@@ -1810,14 +1811,14 @@ async function projectsPage(root) {
         h("label", { class: "field" }, h("span", {}, "표시 이름"), name),
         h("label", { class: "field" }, h("span", {}, "참여자"), people, h("small", {}, "편집 권한을 받습니다. 나는 관리 권한"))),
       h("div", { class: "row" }, h("span", { class: "right" }, make))),
-    h("div", { class: "card mt" }, rows.length ? h("table", { class: "table" },
+    h("div", { class: "card mt" }, rows.length ? h("table", { class: "data" },
       h("thead", {}, h("tr", {}, ["프로젝트", "폴더", "스키마", "정책", "상태"].map((t) => h("th", {}, t)))),
       h("tbody", {}, rows.map((r) => h("tr", {},
         h("td", {}, h("a", { href: `#/projects/${enc(r.project_id)}` }, h("b", {}, r.project_id)),
           r.display_name && r.display_name !== r.project_id ? h("div", { class: "muted" }, r.display_name) : null,
           r.warning ? h("div", { class: "muted" }, `! ${r.warning}`) : null),
         h("td", { class: "mono" }, r.folder_path),
-        h("td", { class: "mono" }, r.schema_full_name || (r.known ? "–" : "처음 쓸 때 만듦")),
+        r.schema_full_name ? h("td", { class: "mono" }, r.schema_full_name) : h("td", { class: "muted" }, r.known ? "–" : "처음 쓸 때 만듦"),
         h("td", {}, r.policy || h("span", { class: "muted" }, "조직 기본")),
         h("td", {}, r.status === "archived" ? h("span", { class: "badge" }, "보관") : h("span", { class: "badge ok" }, "사용 중"))))))
       : h("div", { class: "empty pad" }, "프로젝트가 없습니다. 위에서 만들거나 Projects 루트 아래에 폴더를 만드세요.")));
@@ -1838,13 +1839,13 @@ async function projectPage(root, pid) {
   const names = isAdmin ? await get("/admin/policies/names").catch(() => []) : [];
   const policy = h("select", {}, names.map((n) => h("option", { value: n.name === "default" ? "" : n.name, selected: (row.policy || "default") === n.name },
     n.name === "default" ? "조직 기본" : n.name)));
-  root.replaceChildren(
+  fill(root, 
     pageHead(row.display_name || row.project_id, row.folder_path, [toggle, h("a", { class: "btn primary", href: `#/new?project=${enc(pid)}` }, icon("plus", 15), "이 프로젝트에 에이전트")],
       "aops project show", "folder"),
     archived ? h("div", { class: "note warn" }, "보관한 프로젝트입니다. 새 에이전트와 새 배포 요청을 막습니다. 운영 중인 에이전트는 계속 돌고, 보관과 되돌리기는 됩니다.") : null,
     h("div", { class: "grid two mt" },
       h("div", { class: "card pad" }, h("h2", {}, "참여자"),
-        people.length ? h("table", { class: "table" }, h("tbody", {}, people.map((p) => h("tr", {},
+        people.length ? h("table", { class: "data" }, h("tbody", {}, people.map((p) => h("tr", {},
           h("td", { class: "mono" }, p.principal, p.members && p.members.length ? h("div", { class: "muted" }, p.members.join(", ")) : null),
           h("td", {}, p.level === "CAN_MANAGE" ? "관리" : "편집"),
           h("td", {}, p.level === "CAN_EDIT" ? h("button", { class: "btn small ghost", onclick: () => change({ remove: [p.principal] }) }, "빼기") : null)))))
@@ -1904,7 +1905,7 @@ function geniePage(root, params) {
       result.replaceChildren(h("div", { class: "card pad mt" }, genieResult(await post("/no-code/checks", { space_id: id }))));
     } catch (e) { result.replaceChildren(); fail(e); }
   };
-  root.replaceChildren(
+  fill(root, 
     pageHead("Genie 점검", "아무 Genie 스페이스나 노코드 정의 규칙으로 지금 점검합니다 (기록하지 않음)", [], "aops validate --agent", "sparkle"),
     h("div", { class: "card pad" },
       h("div", { class: "row" }, input, h("button", { class: "btn primary", onclick: run }, icon("search"), "점검")),
@@ -2003,7 +2004,7 @@ async function policyPage(root, params) {
         h("small", {}, "종류: uc_function · mcp · genie_agent · genie_one · sandbox. 어기면 ERROR")),
       h("div", {}, h("label", { class: "field" }, h("span", {}, "코드 기반: 쓸 수 있는 모델"), models),
         h("div", { class: "field" }, h("span", {}, "코드에만 있는 도구"), segFor("code_only_tools", [["WARN", "WARN (보여 주기)"], ["ERROR", "ERROR (막기)"]])))));
-  root.replaceChildren(
+  fill(root, 
     pageHead("정책·평가 프롬프트", current ? `${label} v${current.policy_version} · ${current.created_by} · ${when(current.created_at)}`
       : name === "default" ? "조직 기본 정책을 아직 올리지 않았습니다 (aops 기본값을 씀)" : `새 정책 ${name}: 저장하면 만들어집니다`, [], "aops admin setup --only policy", "sliders"),
     nameTabs,
@@ -2042,7 +2043,7 @@ async function policyPage(root, params) {
     isAdmin ? h("div", { class: "row mt-s" }, h("span", { class: "right" }, h("button", { class: "btn primary", onclick: save }, current ? "새 버전으로 적용" : "이 정책 만들기"))) : null,
     workspacesCard(settings),
     await reviewPromptsCard(isAdmin),
-    h("div", { class: "card mt", "data-tour": "pol-history" }, h("h2", { class: "pad" }, `${label}의 버전`), h("table", { class: "data" },
+    h("div", { class: "card mt", "data-tour": "pol-history" }, h("div", { class: "pad", style: "padding-bottom:0" }, h("h2", { style: "margin:0" }, `${label}의 버전`)), h("table", { class: "data" },
       h("thead", {}, h("tr", {}, ["버전", "상태", "평가", "승인", "승인 그룹", "올린 사람", "시각"].map((t) => h("th", {}, t)))),
       h("tbody", {}, page.items.map((p) => h("tr", {},
         h("td", { class: "mono cell-main" }, `v${p.policy_version}`), h("td", {}, p.status === "active" ? h("span", { class: "badge ok" }, "적용 중") : h("span", { class: "badge plain" }, "이전")),
@@ -2144,7 +2145,7 @@ async function guidePage(root) {
   const rows = await get("/meta/commands");
   const working = rows.filter((r) => SCREEN[r.command]);
   const pcOnly = ["aops run \"<질문>\"", "aops session list", "aops session switch --harness", "aops session show"];
-  root.replaceChildren(
+  fill(root, 
     pageHead("CLI·Genie Code", "화면·PC CLI·Genie Code가 같은 aops 서버 API를 부릅니다. 어디서 하든 같은 기록이 남습니다", [], "aops --help", "terminal"),
     h("div", { class: "grid three" },
       h("div", { class: "card pad" }, h("h2", { class: "h-ico" }, icon("grid", 16), "이 화면"), h("p", { class: "muted" }, "브라우저에서 만들기·셀프 체크·등록·평가·배포·승인·권한·정책. Databricks 로그인 그대로 씁니다.")),
@@ -2511,7 +2512,7 @@ function kindCard(g) {
 
 function helpPage(root) {
   const done = store.get(TOUR_DONE) || [];
-  root.replaceChildren(
+  fill(root, 
     pageHead("튜토리얼·가이드", "화면을 직접 눌러 보며 배웁니다. 언제든 오른쪽 위 [도움말]에서 다시 엽니다", [], null, "compass"),
     h("h2", { class: "sec-h" }, "투어"),
     h("div", { class: "tour-grid" }, Object.entries(TOURS).map(([id, t]) => h("button", { class: "tour-tile", onclick: () => startTour(id) },

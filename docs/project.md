@@ -45,7 +45,7 @@ Agent Bricks 템플릿(`agent.toml`, `app.yaml`, `pyproject.toml`, `agent/`, `ru
 - `agent.toml`의 `[[tools]]`에 선언한 도구(`uc_function`·`mcp`·`genie_agent`·`genie_one`·`sandbox`)는 정책의 허용 목록과 대조합니다. 운영 반영 때 Agent Bricks가 `auth = "app"`인 도구의 권한을 aops 서비스 주체 권한으로 운영 앱에 주므로, 평가가 그 도구가 운영 워크스페이스에 있는지 미리 봅니다.
 - 코드에만 있는 도구(`agent/tools/`의 함수, `agent/mcps.py`의 주소, 직접 부르는 API)는 목록으로 보여 줍니다(기본 WARN).
 - 쓰는 모델(`[experimental.model_services]`, 코드 안의 모델 이름)은 정책의 허용 모델과 대조합니다.
-- 개발 앱(`agent-bricks-<ID>-dev`)과 운영 앱(`agent-bricks-<ID>`)은 이 폴더의 원본을 고치지 않고 사본의 `app.yaml`에 추적 실험과 aops 트레이스 키(`AOPS_*`)를 넣어 배포합니다.
+- 개발 앱(`agent-bricks-<ID>-dev`)과 운영 앱(`agent-bricks-<ID>`)은 이 폴더의 원본을 고치지 않고 사본의 `app.yaml`에 추적 실험과 aops 트레이스 키(`AOPS_*`)를 넣어 배포합니다. 개발 실험은 에이전트 폴더의 `dev-traces`이고, aops 서비스 주체가 쓸 수 없는 개인 폴더면 서비스 주체 홈에 두고 담당자·협업자가 읽습니다.
 
 ## 노코드 (Genie Agent)
 
