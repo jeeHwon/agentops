@@ -1,5 +1,4 @@
 import {
-  Accordion,
   Alert,
   Breadcrumb,
   Button,
@@ -18,40 +17,11 @@ import { DetailsPageContent } from '@databricks/design-system/layouts';
 import { useEffect, useState } from 'react';
 
 import { get, post, type Gate, type Me } from '../api';
-import { GATE_STATUS, RUN_STATUS, when } from '../format';
+import { GATE_STATUS, when } from '../format';
 import { useLoad } from '../load';
 import { go } from '../router';
-import { enc, SimpleTable, StatusTag } from '../ui';
-
-interface ReviewItem {
-  id: string;
-  title: string;
-  status: 'pass' | 'warn' | 'fail' | 'na' | 'unchecked';
-  reason: string;
-  findings: { file: string; line?: number | null; excerpt: string; issue: string }[];
-}
-
-interface Review {
-  verdict: 'pass' | 'warn' | 'fail';
-  recommendation: 'approve' | 'changes' | 'reject';
-  summary: string;
-  opinion: string;
-  items: ReviewItem[];
-}
-
-interface Step {
-  name: string;
-  status: string;
-  detail?: string | null;
-  advisory?: boolean;
-}
-
-interface Result {
-  question_id: string;
-  question?: string | null;
-  assessment?: string | null;
-  reasons: unknown[];
-}
+import { EvaluationReport, type Run } from '../report';
+import { enc, StatusTag } from '../ui';
 
 interface GateDetail extends Gate {
   validation_policy_mode: string;
@@ -61,60 +31,8 @@ interface GateDetail extends Gate {
   reason?: string | null;
   can_approve: boolean;
   approve_as_exception: boolean;
-  evaluation?: { validation_run_id: string; status: string; steps: Step[]; results: Result[]; review?: Review | null } | null;
+  evaluation?: Run | null;
   history: { approver: string; decision: 'approve' | 'reject'; comment?: string | null; decided_at: string }[];
-}
-
-const VERDICT: Record<string, { type: 'success' | 'warning' | 'error'; label: string }> = {
-  pass: { type: 'success', label: '내용 검토: 문제 없음' },
-  warn: { type: 'warning', label: '내용 검토: 확인할 점 있음' },
-  fail: { type: 'error', label: '내용 검토: 고칠 점 있음' },
-};
-const ITEM: Record<string, [string, Parameters<typeof StatusTag>[0]['map'][string][1]]> = {
-  pass: ['적합', 'lime'], warn: ['주의', 'lemon'], fail: ['부적합', 'coral'], na: ['해당 없음', 'default'], unchecked: ['답 없음', 'charcoal'],
-};
-const ASSESS: Record<string, [string, Parameters<typeof StatusTag>[0]['map'][string][1]]> = {
-  GOOD: ['맞음', 'lime'], BAD: ['틀림', 'coral'], NEEDS_REVIEW: ['확인 필요', 'lemon'],
-};
-const STEP_NAME: Record<string, string> = {
-  format: 'SPEC.md', config: 'aops.toml', instructions: '지시', skills: '스킬', evals: '평가 문항', project: 'Agent Bricks 프로젝트', tools: '도구·모델',
-  definition: 'Genie 정의', target: '운영 위치', secrets: '비밀값', review: '내용 검토', evaluate: '품질 평가', integrity: '무결성', record: '기록',
-  tools_access: '도구 권한',
-};
-
-function Report({ review }: { review: Review }) {
-  const order = { fail: 0, unchecked: 1, warn: 2, pass: 3, na: 4 };
-  const items = [...review.items].sort((a, b) => order[a.status] - order[b.status]);
-  const issues = items.filter((i) => i.status !== 'pass' && i.status !== 'na');
-  const rest = items.filter((i) => i.status === 'pass' || i.status === 'na');
-  const row = (i: ReviewItem) => [
-    <StatusTag id="aops.gate.item" map={ITEM} value={i.status} />,
-    <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-1)' }}>
-      <Typography.Text bold>{i.title}</Typography.Text>
-      {i.reason && <Typography.Text color="secondary">{i.reason}</Typography.Text>}
-      {i.findings.map((f, n) => (
-        <Typography.Text key={n} size="sm" code>
-          {f.file}
-          {f.line ? `:${f.line}` : ''} {f.issue}
-        </Typography.Text>
-      ))}
-    </div>,
-  ];
-  const v = VERDICT[review.verdict];
-  return (
-    <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-3)' }}>
-      <Alert componentId="aops.gate.verdict" type={v.type} closable={false} message={v.label} description={review.summary} />
-      {review.opinion && <Typography.Paragraph>{review.opinion}</Typography.Paragraph>}
-      {issues.length > 0 && <SimpleTable id="aops.gate.issues" heads={['판정', '항목']} rows={issues.map(row)} empty="" widths={[96]} multiline />}
-      {rest.length > 0 && (
-        <Accordion componentId="aops.gate.passed">
-          <Accordion.Panel header={`문제 없는 항목 ${rest.length}개`} key="passed">
-            <SimpleTable id="aops.gate.passed-items" heads={['판정', '항목']} rows={rest.map(row)} empty="" widths={[96]} multiline />
-          </Accordion.Panel>
-        </Accordion>
-      )}
-    </div>
-  );
 }
 
 export function GateDetailPage({ id, me }: { id: string; me: Me | null }): JSX.Element {
@@ -229,7 +147,6 @@ export function GateDetailPage({ id, me }: { id: string; me: Me | null }): JSX.E
     </div>
   );
 
-  const failedSteps = (run?.steps || []).filter((s) => s.status === 'failed' && !s.advisory);
   const sections = (
     <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-6)' }}>
       <Stepper steps={steps} currentStepIndex={current} localizeStepNumber={(i) => `${i + 1}`} />
@@ -242,53 +159,7 @@ export function GateDetailPage({ id, me }: { id: string; me: Me | null }): JSX.E
           <Typography.Title level={3} withoutMargins>
             평가 리포트
           </Typography.Title>
-          {failedSteps.length > 0 && (
-            <Alert
-              componentId="aops.gate.failed-steps"
-              type="error"
-              closable={false}
-              message="형식 검사를 통과하지 못했습니다"
-              description={failedSteps.map((s) => `${STEP_NAME[s.name] || s.name}: ${s.detail || ''}`).join(' · ')}
-            />
-          )}
-          {run.review ? <Report review={run.review} /> : run.status === 'running' || run.status === 'queued' ? <TableSkeleton lines={3} /> : null}
-          {run.results.length > 0 && (
-            <>
-              <Typography.Title level={4} withoutMargins>
-                품질 평가
-              </Typography.Title>
-              <SimpleTable
-                id="aops.gate.results"
-                heads={['판정', '문항']}
-                empty=""
-                widths={[96]}
-                multiline
-                rows={run.results.map((r) => [
-                  <StatusTag id="aops.gate.assess" map={ASSESS} value={r.assessment || ''} />,
-                  <div css={{ display: 'flex', flexDirection: 'column' }}>
-                    <Typography.Text>{r.question || r.question_id}</Typography.Text>
-                    {r.assessment !== 'GOOD' && r.reasons.length > 0 && <Typography.Text color="secondary">{String(r.reasons[0])}</Typography.Text>}
-                  </div>,
-                ])}
-              />
-            </>
-          )}
-          <Accordion componentId="aops.gate.steps">
-            <Accordion.Panel header="검사 단계" key="steps">
-              <SimpleTable
-                id="aops.gate.step-table"
-                heads={['단계', '결과', '내용']}
-                empty=""
-                widths={[160, 96]}
-                multiline
-                rows={run.steps.map((s) => [
-                  STEP_NAME[s.name] || s.name,
-                  <StatusTag id="aops.gate.step" map={{ ...RUN_STATUS, warned: ['주의', 'lemon'], skipped: ['건너뜀', 'charcoal'] }} value={s.status} />,
-                  <Typography.Text color="secondary">{s.detail || ''}</Typography.Text>,
-                ])}
-              />
-            </Accordion.Panel>
-          </Accordion>
+          <EvaluationReport run={run} />
         </div>
       )}
       <Modal

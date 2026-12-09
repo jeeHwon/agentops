@@ -107,6 +107,33 @@ interface Picked {
 
 const MAX_TABLES = 30;
 
+/** The production Genie runs as the aops service principal: say early which picked tables it cannot read. */
+function ServiceAccess({ tables }: { tables: string[] }) {
+  const [missing, setMissing] = useState<string[]>([]);
+  const key = tables.join(',');
+  useEffect(() => {
+    if (!tables.length) return setMissing([]);
+    const t = setTimeout(
+      () =>
+        post<{ full_name: string; status: string }[]>('/no-code/table-access', { tables })
+          .then((rows) => setMissing(rows.filter((r) => r.status === 'missing').map((r) => r.full_name)))
+          .catch(() => setMissing([])),
+      400,
+    );
+    return () => clearTimeout(t);
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!missing.length) return null;
+  return (
+    <Alert
+      componentId="aops.new.table-access"
+      type="warning"
+      closable={false}
+      message="aops 서비스 주체가 읽지 못하는 테이블이 있습니다"
+      description={`${missing.join(', ')} · 운영용 Genie는 서비스 주체 권한으로 돌아 첫 배포가 막힙니다. 관리자에게 SELECT를 요청하세요.`}
+    />
+  );
+}
+
 function TablePicker({ value, onChange }: { value: Picked[]; onChange: (v: Picked[]) => void }) {
   const [catalogs, setCatalogs] = useState<string[]>([]);
   const [catalog, setCatalog] = useState('');
@@ -161,6 +188,7 @@ function TablePicker({ value, onChange }: { value: Picked[]; onChange: (v: Picke
           ))}
         </div>
       )}
+      <ServiceAccess tables={value.map((t) => t.full_name)} />
       {value.length > 0 && (
         <div css={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--db-space-1)' }}>
           {value.map((t) => (

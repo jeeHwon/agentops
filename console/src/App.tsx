@@ -76,7 +76,7 @@ export function App(): JSX.Element {
         {section === 'agents' && !route.parts[1] ? (
           <AgentsPage />
         ) : section === 'agents' && route.parts[1] ? (
-          <AgentDetailPage id={route.parts[1]} me={me} action={route.parts[2]} />
+          <AgentDetailPage id={route.parts[1]} me={me} action={route.parts[2]} target={route.parts[3]} />
         ) : section === 'gates' && route.parts[1] ? (
           <GateDetailPage id={route.parts[1]} me={me} />
         ) : section === 'gates' ? (

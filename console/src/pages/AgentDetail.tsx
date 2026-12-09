@@ -38,6 +38,7 @@ import { SimpleTable, StatusTag } from '../ui';
 import { AgentAction } from './AgentActions';
 
 const enc = encodeURIComponent;
+const list = (v: unknown) => (Array.isArray(v) ? v.join(', ') || '없음' : (v as string) || '없음');
 
 function TabBody<T>({ load, render }: { load: { data: T | null; error: string | null; loading: boolean }; render: (data: T) => ReactNode }) {
   if (load.error) return <Alert componentId="aops.agent.tab.error" type="error" message="불러오지 못했습니다" description={load.error} closable={false} />;
@@ -45,7 +46,7 @@ function TabBody<T>({ load, render }: { load: { data: T | null; error: string | 
   return <>{render(load.data)}</>;
 }
 
-export function AgentDetailPage({ id, me, action }: { id: string; me: Me | null; action?: string }): JSX.Element {
+export function AgentDetailPage({ id, me, action, target }: { id: string; me: Me | null; action?: string; target?: string }): JSX.Element {
   const agent = useLoad(() => get<AgentDetail>(`/agents/${enc(id)}`), [id]);
   const versions = useLoad(() => get<Page<Version>>(`/agents/${enc(id)}/versions`), [id]);
   const gates = useLoad(() => get<Page<Gate>>(`/release-gates?agent_id=${enc(id)}`), [id]);
@@ -176,13 +177,31 @@ export function AgentDetailPage({ id, me, action }: { id: string; me: Me | null;
         <Alert componentId="aops.agent.archived" type="info" closable={false} message="보관한 에이전트입니다" description="운영은 내려가 있고 새 등록·배포 요청·권한 주기를 막습니다. 아무것도 지우지 않았습니다." />
       )}
       {ownerChange.data && (
-        <Alert
-          componentId="aops.agent.owner-change"
-          type="warning"
-          closable={false}
-          message="담당자·지정 승인자 변경이 확인을 기다립니다"
-          description={`${ownerChange.data.proposed_by || ''}님이 ${ownerChange.data.version || ''}을 등록하며 바꿨습니다. 확인하기 전까지 이전 값을 씁니다.`}
-        />
+        <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-2)' }}>
+          <Alert
+            componentId="aops.agent.owner-change"
+            type="warning"
+            closable={false}
+            message="담당자·지정 승인자 변경이 확인을 기다립니다"
+            description={[
+              `${ownerChange.data.proposed_by || ''}님이 ${ownerChange.data.version || ''}을 등록하며 바꿨습니다. 확인하기 전까지 이전 값을 씁니다.`,
+              ownerChange.data.owner && `담당자 ${list(ownerChange.data.owner.before)} → ${list(ownerChange.data.owner.after)}`,
+              ownerChange.data.approvers && `지정 승인자 ${list(ownerChange.data.approvers.before)} → ${list(ownerChange.data.approvers.after)}`,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          />
+          {(isOwner || me?.roles.includes('admin')) && (
+            <div css={{ display: 'flex', gap: 'var(--db-space-2)' }}>
+              <Button componentId="aops.agent.owner-accept" type="primary" size="small" onClick={() => decideOwner(true)}>
+                반영
+              </Button>
+              <Button componentId="aops.agent.owner-decline" size="small" onClick={() => decideOwner(false)}>
+                받지 않기
+              </Button>
+            </div>
+          )}
+        </div>
       )}
     </>
   );
@@ -208,7 +227,9 @@ export function AgentDetailPage({ id, me, action }: { id: string; me: Me | null;
                 heads={['버전', '상태', '사유', '등록한 사람', '등록 시각']}
                 empty={personal ? '개인용 에이전트는 등록하지 않습니다.' : '아직 등록한 버전이 없습니다.'}
                 rows={p.items.map((v) => [
-                  <Typography.Text bold>{v.version}</Typography.Text>,
+                  <Typography.Link componentId="aops.agent.version-open" href={`#/agents/${enc(id)}/versions/${enc(v.version)}`}>
+                    {v.version}
+                  </Typography.Link>,
                   <StatusTag id="aops.agent.version-status" map={VERSION_STATUS} value={v.status} />,
                   v.note || '–',
                   v.registered_by || '–',
@@ -227,7 +248,9 @@ export function AgentDetailPage({ id, me, action }: { id: string; me: Me | null;
                 heads={['시작', '버전', '결과', '이유']}
                 empty="아직 평가한 적이 없습니다."
                 rows={p.items.map((r) => [
-                  when(r.started_at),
+                  <Typography.Link componentId="aops.agent.run-open" href={`#/agents/${enc(id)}/runs/${enc(r.validation_run_id)}`}>
+                    {when(r.started_at)}
+                  </Typography.Link>,
                   r.version,
                   <StatusTag id="aops.agent.run-status" map={RUN_STATUS} value={r.status} />,
                   <Typography.Text color="secondary">{r.failure_reason ? r.failure_reason.slice(0, 120) : '–'}</Typography.Text>,
@@ -338,8 +361,20 @@ export function AgentDetailPage({ id, me, action }: { id: string; me: Me | null;
     </KeyValueList>
   );
 
+  const decideOwner = async (accept: boolean) => {
+    try {
+      await post(`/agents/${enc(id)}/owner-change`, { accept });
+      addSnack({ componentId: 'aops.agent.owner.done', content: accept ? '담당자·승인자 변경을 반영했습니다' : '변경을 받지 않았습니다' });
+      ownerChange.reload();
+      agent.reload();
+    } catch (e) {
+      addSnack({ componentId: 'aops.agent.owner.failed', content: (e as Error).message });
+    }
+  };
+
   const reloadAll = () => {
     agent.reload();
+    runs.reload();
     versions.reload();
     gates.reload();
     deploys.reload();
@@ -349,7 +384,7 @@ export function AgentDetailPage({ id, me, action }: { id: string; me: Me | null;
     <>
       <DetailsPageContent pageHeader={header} sections={sections} metadata={metadata} />
       {action && a && versions.data && (
-        <AgentAction action={action} agent={a} versions={versions.data.items} folder={folder.data} onDone={reloadAll} />
+        <AgentAction action={action} target={target} agent={a} versions={versions.data.items} folder={folder.data} onDone={reloadAll} />
       )}
     </>
   );

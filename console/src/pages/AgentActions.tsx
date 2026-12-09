@@ -1,6 +1,10 @@
 import {
   Alert,
+  Button,
   Input,
+  KeyValueList,
+  KeyValueListItem,
+  TableSkeleton,
   Modal,
   Progress,
   SimpleSelect,
@@ -12,7 +16,8 @@ import {
 import { useEffect, useState } from 'react';
 
 import { api, get, post, type AgentDetail, type AgentWorkspace, type Version } from '../api';
-import { RUN_STATUS } from '../format';
+import { RUN_STATUS, VERSION_STATUS, when } from '../format';
+import { EvaluationReport, type Run } from '../report';
 import { go } from '../router';
 import { enc, SimpleTable, StatusTag } from '../ui';
 
@@ -23,6 +28,8 @@ interface Props {
   versions: Version[];
   folder: AgentWorkspace | null;
   onDone: () => void;
+  /** the run or version the dialog is about (#/agents/<id>/runs/<run>, #/agents/<id>/versions/<version>) */
+  target?: string;
 }
 
 const close = (id: string) => go(`#/agents/${enc(id)}`);
@@ -94,9 +101,10 @@ interface ProgressDoc {
   message: string;
 }
 
-function Evaluate({ agent, versions, folder }: Props) {
+function Evaluate({ agent, versions, folder, onDone }: Props) {
   const [run, setRun] = useState<string | null>(null);
   const [progress, setProgress] = useState<ProgressDoc | null>(null);
+  const [report, setReport] = useState<Run | null>(null);
   const [error, setError] = useState<string | null>(null);
   const personal = agent.scope === 'personal';
   useEffect(() => {
@@ -110,11 +118,25 @@ function Evaluate({ agent, versions, folder }: Props) {
     const t = setInterval(async () => {
       const p = await get<ProgressDoc>(`/evaluations/${enc(run)}/progress`).catch(() => null);
       if (p) setProgress(p);
-      if (p?.status === 'done') clearInterval(t);
+      if (p?.status === 'done') {
+        clearInterval(t);
+        setReport(await get<Run>(`/evaluations/${enc(run)}`).catch(() => null));
+        onDone();
+      }
     }, 2000);
     return () => clearInterval(t);
-  }, [run]);
+  }, [run]); // eslint-disable-line react-hooks/exhaustive-deps
   const done = progress?.status === 'done';
+  if (done && report) {
+    return (
+      <Modal componentId="aops.action.evaluate" title={`평가 ${report.version || ''}`} visible onCancel={() => close(agent.agent_id)} footer={null} size="wide">
+        <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-3)' }}>
+          <StatusTag id="aops.action.evaluate.status" map={RUN_STATUS} value={report.status} />
+          <EvaluationReport run={report} />
+        </div>
+      </Modal>
+    );
+  }
   return (
     <Modal componentId="aops.action.evaluate" title="평가" visible onCancel={() => close(agent.agent_id)} footer={null} size="wide">
       {error && <Alert componentId="aops.action.evaluate.error" type="error" closable={false} message="평가를 시작하지 못했습니다" description={error} />}
@@ -124,14 +146,7 @@ function Evaluate({ agent, versions, folder }: Props) {
             <Progress.Indicator />
           </Progress.Root>
           <Typography.Text>{progress?.message || '평가 Job을 준비하는 중'}</Typography.Text>
-          {done && progress?.run_status && (
-            <div css={{ display: 'flex', gap: 'var(--db-space-2)', alignItems: 'center' }}>
-              <StatusTag id="aops.action.evaluate.status" map={RUN_STATUS} value={progress.run_status} />
-              <Typography.Link componentId="aops.action.evaluate.open" onClick={() => go(`#/agents/${enc(agent.agent_id)}`)}>
-                평가 탭에서 보기
-              </Typography.Link>
-            </div>
-          )}
+          {done && progress?.run_status && <StatusTag id="aops.action.evaluate.status" map={RUN_STATUS} value={progress.run_status} />}
         </div>
       )}
     </Modal>
@@ -298,8 +313,108 @@ function DevDeploy({ agent, onDone }: Props) {
   );
 }
 
+function RunReport({ agent, target }: Props) {
+  const [run, setRun] = useState<Run | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (target) get<Run>(`/evaluations/${enc(target)}`).then(setRun).catch((e: Error) => setError(e.message));
+  }, [target]);
+  return (
+    <Modal componentId="aops.action.run" title={run ? `평가 ${run.version || ''}` : '평가'} visible onCancel={() => close(agent.agent_id)} footer={null} size="wide">
+      {error && <Alert componentId="aops.action.run.error" type="error" closable={false} message="불러오지 못했습니다" description={error} />}
+      {!run && !error && <TableSkeleton lines={6} />}
+      {run && (
+        <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-3)' }}>
+          <div css={{ display: 'flex', gap: 'var(--db-space-2)', alignItems: 'center' }}>
+            <StatusTag id="aops.action.run.status" map={RUN_STATUS} value={run.status} />
+            <Typography.Text color="secondary">{when(run.started_at)}</Typography.Text>
+          </div>
+          <EvaluationReport run={run} />
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+interface VersionDoc {
+  version: string;
+  status: string;
+  registered_by?: string | null;
+  registered_at?: string | null;
+  created_at?: string | null;
+  note?: string | null;
+  artifact_path?: string | null;
+  source_sha256?: string | null;
+  skills: { skill_alias: string; uc_name?: string | null }[];
+  git?: { url?: string | null; status: string; error?: string | null } | null;
+  spec?: Record<string, unknown> | null;
+}
+
+function VersionDetail({ agent, target }: Props) {
+  const [v, setV] = useState<VersionDoc | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (target) get<VersionDoc>(`/agents/${enc(agent.agent_id)}/versions/${enc(target)}`).then(setV).catch((e: Error) => setError(e.message));
+  }, [agent, target]);
+  const zip = async () => {
+    const resp = await fetch(`/api/v1/agents/${enc(agent.agent_id)}/versions/${enc(target || '')}/archive`, { credentials: 'same-origin' });
+    if (!resp.ok) return setError(`받지 못했습니다 (HTTP ${resp.status})`);
+    const url = URL.createObjectURL(await resp.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${agent.agent_id}-${target}.zip`;
+    a.click();
+  };
+  return (
+    <Modal componentId="aops.action.version" title={`${agent.agent_id} ${target || ''}`} visible onCancel={() => close(agent.agent_id)} footer={null} size="wide">
+      {error && <Alert componentId="aops.action.version.error" type="error" closable={false} message="불러오지 못했습니다" description={error} />}
+      {!v && !error && <TableSkeleton lines={6} />}
+      {v && (
+        <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-4)' }}>
+          <KeyValueList layout="horizontal" aria-label="버전">
+            <KeyValueListItem label="상태">
+              <StatusTag id="aops.action.version.status" map={VERSION_STATUS} value={v.status} />
+            </KeyValueListItem>
+            <KeyValueListItem label="등록">{`${v.registered_by || ''} · ${when(v.registered_at || v.created_at)}`}</KeyValueListItem>
+            {v.note && <KeyValueListItem label="사유">{v.note}</KeyValueListItem>}
+            <KeyValueListItem label="Git">
+              {v.git?.url ? (
+                <Typography.Link componentId="aops.action.version.git" href={v.git.url} openInNewTab>
+                  {v.git.url}
+                </Typography.Link>
+              ) : v.git ? (
+                `${v.git.status}${v.git.error ? `: ${v.git.error}` : ''}`
+              ) : (
+                '–'
+              )}
+            </KeyValueListItem>
+            {v.skills.length > 0 && <KeyValueListItem label="스킬">{v.skills.map((s) => (s.uc_name ? `${s.skill_alias} → ${s.uc_name}` : s.skill_alias)).join(', ')}</KeyValueListItem>}
+          </KeyValueList>
+          {v.spec && (
+            <SimpleTable
+              id="aops.action.version.spec"
+              heads={['SPEC.md', '값']}
+              widths={[200]}
+              multiline
+              empty=""
+              rows={Object.entries(v.spec).map(([k, val]) => [k, typeof val === 'object' ? JSON.stringify(val) : String(val)])}
+            />
+          )}
+          <div>
+            <Button componentId="aops.action.version.zip" onClick={zip}>
+              버전 zip 받기
+            </Button>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 export function AgentAction({ action, ...props }: Props & { action: string }): JSX.Element | null {
-  const dialogs: Record<string, (p: Props) => JSX.Element> = { check: SelfCheck, evaluate: Evaluate, deploy: Deploy, promote: Promote, archive: Archive, dev: DevDeploy };
+  const dialogs: Record<string, (p: Props) => JSX.Element> = {
+    check: SelfCheck, evaluate: Evaluate, deploy: Deploy, promote: Promote, archive: Archive, dev: DevDeploy, runs: RunReport, versions: VersionDetail,
+  };
   const Dialog = dialogs[action];
   return Dialog ? <Dialog {...props} /> : null;
 }
