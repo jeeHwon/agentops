@@ -319,8 +319,10 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         return self.sql.one(f"SELECT * FROM {self.sql.table('agent_production')} WHERE agent_id = :id", {"id": agent_id})
 
     def list_agents(self, build_type: str | None = None) -> list[dict[str, Any]]:
-        where, params = ("WHERE build_type = :t", {"t": build_type}) if build_type else ("", {})
-        return self.sql.run(f"SELECT * FROM {self.sql.table('agent_status')} {where} ORDER BY agent_id", params)
+        # the status view, with personal or team and the project from agents (the list shows a personal agent as such)
+        where, params = ("WHERE s.build_type = :t", {"t": build_type}) if build_type else ("", {})
+        return self.sql.run(f"SELECT s.*, a.scope, a.project_id FROM {self.sql.table('agent_status')} s "
+                            f"JOIN {self.sql.table('agents')} a ON a.agent_id = s.agent_id {where} ORDER BY s.agent_id", params)
 
     def events(self, agent_id: str, limit: int = 50) -> list[dict[str, Any]]:
         rows = self.sql.run(f"SELECT * FROM {self.sql.table('agent_events')} WHERE agent_id = :id ORDER BY at DESC LIMIT {int(limit)}",

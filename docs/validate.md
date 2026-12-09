@@ -3,7 +3,7 @@
 > 이 문서는 `scripts/validate_docs.py`가 `aops.validate`의 규칙 목록으로 만듭니다. 손으로 고치지 않습니다.
 
 셀프 체크는 에이전트가 **템플릿대로 잘 구성됐는지** 보는 체크리스트입니다. 언제든 돌리고, 기록하지 않으며, 배포 조건이 아닙니다.
-같은 규칙이 내 PC(`aops validate`, 서버 없이), console [셀프 체크], Genie Code에서 돌고, 배포 전 평가(`aops evaluate`)의 첫 단계로 다시 돕니다.
+같은 규칙이 내 PC(`aops validate`, 서버 없이), console [작업 → 셀프 체크], Genie Code에서 돌고, 배포 전 평가(`aops evaluate`)의 첫 단계로 다시 돕니다.
 
 - **ERROR:** aops가 등록·배포할 수 있는 형태가 아닙니다. 배포 전 평가가 반려합니다.
 - **WARN:** 막지 않지만 고칠 것 (템플릿 흔적, 평가셋 빠짐, 의존 버전 고정 안 됨 등).
