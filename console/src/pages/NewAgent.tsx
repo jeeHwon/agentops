@@ -349,6 +349,11 @@ export function NewAgentPage({ me, project: presetProject }: { me: Me | null; pr
               {l.label}
             </Button>
           ))}
+          {scope === 'team' && kind !== 'no_code' && (
+            <Button componentId="aops.new.register" onClick={() => go(`#/register?agent=${enc(made.agent_id)}&path=${enc(made.location)}`)}>
+              이 폴더에서 등록
+            </Button>
+          )}
           <Button componentId="aops.new.agent" onClick={() => go(`#/agents/${enc(made.agent_id)}`)}>
             에이전트 보기
           </Button>
