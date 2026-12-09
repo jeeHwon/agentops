@@ -12,12 +12,14 @@ import {
   Tabs,
   Tag,
   Typography,
+  useSnackBar,
 } from '@databricks/design-system';
 import { DetailsPageContent } from '@databricks/design-system/layouts';
 import type { ReactNode } from 'react';
 
 import {
   get,
+  post,
   type AgentDetail,
   type AgentEvent,
   type AgentWorkspace,
@@ -52,6 +54,9 @@ export function AgentDetailPage({ id, me, action }: { id: string; me: Me | null;
   const events = useLoad(() => get<Page<AgentEvent>>(`/agents/${enc(id)}/events`), [id]);
   const folder = useLoad(() => get<AgentWorkspace>(`/agents/${enc(id)}/workspace`).catch(() => null), [id]);
   const ownerChange = useLoad(() => get<OwnerChange | null>(`/agents/${enc(id)}/owner-change`).catch(() => null), [id]);
+  const noCode = useLoad(() => get<{ folder_url?: string | null; dev_url?: string | null; prod_url?: string | null }>(`/no-code/agents/${enc(id)}`).catch(() => null), [id]);
+  const devApp = useLoad(() => get<{ app_name?: string | null; app_url?: string | null }>(`/agents/${enc(id)}/dev-app`).catch(() => null), [id]);
+  const { addSnack } = useSnackBar();
 
   if (agent.error) {
     return (
@@ -65,6 +70,33 @@ export function AgentDetailPage({ id, me, action }: { id: string; me: Me | null;
   const isCollab = isOwner || (!!a && !!me && a.collaborators.includes(me.user));
   const personal = a?.scope === 'personal';
   const archived = a?.lifecycle === 'archived';
+  const kind = a?.build_type;
+  const nc = kind === 'no_code' ? noCode.data : null;
+  const prodApp = kind === 'code' ? deploys.data?.items.find((d) => d.environment !== 'dev' && d.status === 'succeeded' && d.app_url)?.app_url : null;
+
+  // 가져오기 (aops load): a skill comes as a zip; an app or a Genie opens (in a window made during the click, so it is not blocked)
+  const load = async () => {
+    const win = kind === 'skill' ? null : window.open('', '_blank');
+    try {
+      const info = await post<{ version: string; link?: string | null; allowed?: boolean; archive?: { url: string } | null }>(`/agents/${enc(id)}/load`, {});
+      if (info.link) {
+        if (win) win.location.href = info.link;
+        return;
+      }
+      win?.close();
+      if (!info.allowed || !info.archive) throw new Error('운영 UC 스킬 읽기 권한이 필요합니다 (담당자에게 요청)');
+      const resp = await fetch(info.archive.url, { credentials: 'same-origin' });
+      if (!resp.ok) throw new Error(`받지 못했습니다 (HTTP ${resp.status})`);
+      const url = URL.createObjectURL(await resp.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${id}-${info.version}.zip`;
+      link.click();
+    } catch (e) {
+      win?.close();
+      addSnack({ componentId: 'aops.agent.load.failed', content: (e as Error).message });
+    }
+  };
 
   const status = !a ? null : archived ? (
     <Tag componentId="aops.agent.status" color="charcoal">보관됨</Tag>
@@ -123,6 +155,11 @@ export function AgentDetailPage({ id, me, action }: { id: string; me: Me | null;
       title={a ? a.name || a.agent_id : id}
       titleAddOns={status}
       buttons={[
+        a && a.production_version && (
+          <Button key="load" componentId="aops.agent.load" onClick={load}>
+            {kind === 'skill' ? '가져오기' : kind === 'code' ? '운영 앱 열기' : '운영용 Genie 열기'}
+          </Button>
+        ),
         more,
         a && !personal && !archived && isCollab && (
           <Button key="deploy" componentId="aops.agent.deploy" type="primary" onClick={() => go(`#/agents/${enc(id)}/deploy`)}>
@@ -281,13 +318,23 @@ export function AgentDetailPage({ id, me, action }: { id: string; me: Me | null;
         {LEVEL[a.service_criticality] || a.service_criticality} · {LEVEL[a.data_sensitivity] || a.data_sensitivity}
       </KeyValueListItem>
       <KeyValueListItem label="최신 버전">{a.latest_version || '–'}</KeyValueListItem>
-      {folder.data?.folder_url && (
-        <KeyValueListItem label="폴더">
-          <Typography.Link componentId="aops.agent.folder" href={folder.data.folder_url} openInNewTab>
-            워크스페이스에서 열기
-          </Typography.Link>
-        </KeyValueListItem>
-      )}
+      {(() => {
+        const links: [string, string | null | undefined][] = nc
+          ? [['개발용 Genie', nc.dev_url], ['운영용 Genie', nc.prod_url], ['폴더', nc.folder_url]]
+          : [['폴더', folder.data?.folder_url], ['편집기', folder.data?.open_url], ['개발 앱', devApp.data?.app_url], ['운영 앱', prodApp]];
+        const shown = links.filter(([, url]) => url);
+        return shown.length > 0 && (
+          <KeyValueListItem label="열기">
+            <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-1)' }}>
+              {shown.map(([text, url]) => (
+                <Typography.Link key={text} componentId="aops.agent.open" href={url || undefined} openInNewTab>
+                  {text}
+                </Typography.Link>
+              ))}
+            </div>
+          </KeyValueListItem>
+        );
+      })()}
     </KeyValueList>
   );
 

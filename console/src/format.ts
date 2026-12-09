@@ -21,7 +21,7 @@ export const EVENT: Record<string, string> = {
 };
 
 export const VERSION_STATUS: Record<string, [string, TagColors]> = {
-  production: ['운영', 'lime'], registered: ['등록됨', 'default'], retired: ['이전', 'charcoal'],
+  production: ['운영', 'lime'], registered: ['등록됨', 'default'], retired: ['이전', 'default'],
 };
 
 export const GATE_STATUS: Record<string, [string, TagColors]> = {

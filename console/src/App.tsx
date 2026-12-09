@@ -15,11 +15,14 @@ import { AgentDetailPage } from './pages/AgentDetail';
 import { AgentsPage } from './pages/Agents';
 import { GateDetailPage } from './pages/GateDetail';
 import { GatesPage } from './pages/Gates';
+import { GenieCheckPage } from './pages/GenieCheck';
+import { GuidePage } from './pages/Guide';
+import { MonitorPage } from './pages/Monitor';
 import { NewAgentPage } from './pages/NewAgent';
 import { PolicyPage } from './pages/Policy';
 import { ProjectDetailPage, ProjectsPage } from './pages/Projects';
 import { RegisterPage } from './pages/Register';
-import { Placeholder } from './pages/Placeholder';
+import { NotFound } from './pages/NotFound';
 import { PageTemplateMain } from './page-templates/PageTemplateMain';
 import { WorkspaceShell, type WorkspaceShellNavigationItem } from './page-templates/workspace-shell';
 import { go, useRoute } from './router';
@@ -58,7 +61,7 @@ export function App(): JSX.Element {
     <WorkspaceShell
       componentId="aops.shell"
       navigation={NAVIGATION}
-      activeNavigationId={section === 'new' ? 'agents' : section}
+      activeNavigationId={section === 'new' ? 'agents' : section === 'help' ? 'guide' : section}
       onNavigationChange={(id) => go(`#/${id}`)}
       navigationFooterGroup="_footer"
       onNewClick={() => go('#/new')}
@@ -84,12 +87,18 @@ export function App(): JSX.Element {
           <ProjectsPage />
         ) : section === 'policy' ? (
           <PolicyPage me={me} name={route.params.get('name') || 'default'} tab={route.params.get('tab') || 'rules'} />
+        ) : section === 'monitor' ? (
+          <MonitorPage me={me} />
+        ) : section === 'genie' ? (
+          <GenieCheckPage key={route.params.get('space') || ''} space={route.params.get('space')} />
+        ) : section === 'guide' || section === 'help' ? (
+          <GuidePage tab={route.params.get('tab') || 'kinds'} />
         ) : section === 'register' ? (
           <RegisterPage key={route.params.toString()} agent={route.params.get('agent')} genie={!!route.params.get('genie')} path={route.params.get('path')} />
         ) : section === 'new' ? (
           <NewAgentPage key={route.params.get('project') || ''} me={me} project={route.params.get('project')} />
         ) : (
-          <Placeholder route={route} />
+          <NotFound />
         )}
       </PageTemplateMain>
     </WorkspaceShell>
