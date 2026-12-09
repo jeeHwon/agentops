@@ -28,7 +28,7 @@ const needsFix = (a: Agent) => ['failed', 'error', 'stale'].includes(a.last_vali
 
 function status(a: Agent): { label: string; color: TagColors } {
   if (a.lifecycle === 'archived') return { label: '보관됨', color: 'charcoal' };
-  if (needsFix(a)) return { label: '고칠 것 있음', color: 'coral' };
+  if (needsFix(a)) return { label: '검토 필요', color: 'coral' };
   if (a.pending_gates) return { label: '승인 대기', color: 'lemon' };
   if (a.production_version) return { label: '운영 중', color: 'lime' };
   return { label: '등록됨', color: 'default' };
@@ -92,7 +92,7 @@ export function AgentsPage(): JSX.Element {
       >
         <SimpleSelectOption value="production">운영 중</SimpleSelectOption>
         <SimpleSelectOption value="registered">등록됨</SimpleSelectOption>
-        <SimpleSelectOption value="fix">고칠 것 있음</SimpleSelectOption>
+        <SimpleSelectOption value="fix">검토 필요</SimpleSelectOption>
         <SimpleSelectOption value="archived">보관됨</SimpleSelectOption>
       </SimpleSelect>
     </div>
