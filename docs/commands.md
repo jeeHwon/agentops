@@ -4,7 +4,7 @@
 
 > **지금** 열: ● 동작 · ◐ 일부 동작 · – 설계. 명령마다 **지금:** 줄에 현재 구현을 적었습니다. 스킬·코드 기반·노코드 세 종류가 같은 명령으로 동작하고, 종류마다 다른 점은 각 명령의 **지금:** 줄에 있습니다.
 
-명령은 아래 표와 같습니다(console 화면의 배포 요청함과 같은 일을 하는 승인 명령 `gates`·`approve`·`reject` 포함). 등록·배포 명령은 설계 중인 `configure`를 빼고 [console 화면](console.md)에서도 됩니다. 개발자가 매일 쓰는 것은 개발 명령 7개입니다. 찾기·가져오기와 등록·배포는 dbx 이상에서만 쓰고, `admin`은 관리자만 씁니다. 외부 포털은 같은 기능을 aops 서버 API로 씁니다.
+명령은 아래 표와 같습니다(console 화면의 [배포 요청]과 같은 일을 하는 승인 명령 `gates`·`approve`·`reject` 포함). 등록·배포 명령은 설계 중인 `configure`를 빼고 [console 화면](console.md)에서도 됩니다. 개발자가 매일 쓰는 것은 개발 명령 7개입니다. 찾기·가져오기와 등록·배포는 dbx 이상에서만 쓰고, `admin`은 관리자만 씁니다. 외부 포털은 같은 기능을 aops 서버 API로 씁니다.
 
 **개발 (모든 에디션, 강제 없음)**
 
@@ -62,7 +62,7 @@ aops init <name> --type no-code --description "…" --tables <c.s.t>,… [--geni
 - `--scope`: 개인용(`personal`, 기본: 내 폴더, 혼자 개발·시험, 등록·배포 없음)과 조직용(`team`: 프로젝트 폴더, 참여자가 함께, 등록·배포)입니다. 조직용은 `--project`가 필요합니다. 만들 때 정하고 바꾸지 않습니다.
 - `--type`: 에이전트 종류입니다. `SPEC.md`의 `build_type`에 기록됩니다.
   - `skill`(기본): 내 PC에 에이전트 폴더와 스킬 템플릿을 만들고 `uv sync`로 aops와 하네스를 설치합니다. 모든 에디션에서 씁니다.
-  - `code`: Agent Bricks 프로젝트(LangGraph·OpenAI Agents SDK)입니다. dbx 이상에서 씁니다. 워크스페이스에서는 console [새 에이전트] → 코드 기반 → [내 폴더에 만들기]·[프로젝트에 만들기]가 템플릿과 aops 설정을 올리고, 고치기·셀프 체크·등록·평가·배포는 Genie Code의 aops 스킬이 맡습니다. `aops init --type code`는 같은 템플릿을 내 PC에 만듭니다.
+  - `code`: Agent Bricks 프로젝트(LangGraph·OpenAI Agents SDK)입니다. dbx 이상에서 씁니다. 워크스페이스에서는 console [새 에이전트] → 코드 기반 → [만들기]가 템플릿과 aops 설정을 올리고, 고치기·셀프 체크·등록·평가·배포는 Genie Code의 aops 스킬이 맡습니다. `aops init --type code`는 같은 템플릿을 내 PC에 만듭니다.
   - `no-code`: Genie Agent입니다. dbx 이상에서 씁니다. aops 서버가 에이전트 폴더를 만들고, 그 폴더에서 Genie Agent를 만들도록 연결합니다. 폴더 권한을 aops가 물려받으므로 따로 공유하지 않아도 평가·배포할 수 있습니다. 이미 만든 Genie Agent는 그 폴더로 옮깁니다.
 - 하네스 프로젝트 설정을 만듭니다. 이 폴더에서 `claude`·`codex`를 직접 실행해도 aops 설정과 기록이 적용됩니다. 하네스에서 이 폴더와 hook을 신뢰로 승인해야 하고, 회사 관리 설정이 프로젝트 hook을 막지 않아야 합니다.
 - 예시 질문 3개와 기본 가드레일 규칙을 넣고, 끝나면 `aops dev`를 엽니다. `--no-ui`면 열지 않습니다.
@@ -169,7 +169,7 @@ aops load <agent_id> [--version x.y.z] [--dir <폴더>]
   - 권한이 없으면 "담당자에게 promote를 요청하세요"를 보여 줍니다.
 - `--version`: 운영 버전이 아닌 버전은 담당자·담당 팀만 가져옵니다.
 - 가져온 폴더는 사본입니다. 새 운영 버전이 나오면 세션을 열 때 알려 주고, `aops load`로 다시 받습니다. 고친 내용은 `register`로 새 버전을 만듭니다.
-- **지금:** 스킬 기반이 동작합니다. 빈 폴더(기본 `./<agent_id>`)에 풀고 해시를 확인한 뒤 하네스 설정을 만듭니다. 하네스 세션은 열지 않으니 그 폴더에서 `aops run`으로 씁니다. 받는 사람의 기록은 그 사람의 MLflow 실험에 남습니다. 코드 기반은 운영 앱 링크, 노코드는 운영용 Genie 링크를 줍니다(console [가져오기]. 실제 사용 권한은 앱 `CAN_USE`·Genie `CAN RUN`이 막음). 새 운영 버전 알림은 설계입니다.
+- **지금:** 스킬 기반이 동작합니다. 빈 폴더(기본 `./<agent_id>`)에 풀고 해시를 확인한 뒤 하네스 설정을 만듭니다. 하네스 세션은 열지 않으니 그 폴더에서 `aops run`으로 씁니다. 받는 사람의 기록은 그 사람의 MLflow 실험에 남습니다. 코드 기반은 운영 앱 링크, 노코드는 운영용 Genie 링크를 줍니다(console 에이전트 화면의 [가져오기]·[운영 앱 열기]·[운영용 Genie 열기]. 실제 사용 권한은 앱 `CAN_USE`·Genie `CAN RUN`이 막음). 새 운영 버전 알림은 설계입니다.
 
 ## 등록·배포 (dbx·omni)
 
@@ -351,7 +351,7 @@ console 화면의 배포 요청·승인과 같은 일을 CLI로 합니다. 모�
 - `reject`: 승인과 같은 규칙입니다. 요청자 본인은 반려 대신 `aops deploy --cancel`을 씁니다.
 - **개발용 예외 (`dev_approvers`):** 혼자 시험할 때 관리자가 정책에 넣은 사람은 본인 요청이나 지정 승인자가 다른 요청도 승인·반려할 수 있습니다. 그런 승인은 `approvals.comment`에 "[개발 예외 승인: …]", `gate_approved` 이벤트에 `exception: dev_approver`로 남습니다. 운영에서는 비웁니다(console 정책 화면, `aops admin setup --only policy --dev-approver <이메일>`).
 - 승인·반려는 `approvals`와 `agent_events`(`gate_approved`·`gate_rejected`, 결재한 사람)에 남습니다.
-- **지금:** 동작합니다. 지정 승인자는 만들 때 SPEC.md `approvers`에 들어가고, 바꾸면 지금 담당자의 확인 뒤 반영됩니다. 승인 규칙·직무 분리·기본 승인 그룹은 console [관리 → 정책]에서 정책마다 정합니다.
+- **지금:** 동작합니다. 지정 승인자는 만들 때 SPEC.md `approvers`에 들어가고, 바꾸면 지금 담당자의 확인 뒤 반영됩니다. 승인 규칙·직무 분리·기본 승인 그룹은 console [정책]에서 정책마다 정합니다.
 
 ### `aops promote`
 
@@ -377,7 +377,7 @@ aops monitor [--me | --all] [--watch] [--web]
 aops monitor dashboard
 ```
 
-**지금:** CLI는 아직 없습니다. console [관리 → 운영 현황]과 API가 됩니다: `GET /api/v1/monitor/status`(평가·배포·수집·무결성 Job의 마지막 실행, 한 시간 넘게 멈춘 요청), `GET /monitor/integrity`(에이전트마다 마지막 무결성 점검), `GET /monitor/dev-apps`(개발 앱 목록), `POST /monitor/dashboard`(관리자: 중앙 트레이스·레지스트리·`system.billing.usage`로 사용량 대시보드). 수집 Job `aops-collect`(설정의 주기, 기본 60분)는 운영 트레이스를 `aops_traces`로 모으고, 무결성 Job `aops-integrity`(매일)는 운영 자원이 승인된 버전 그대로인지 봅니다. 둘 다 처음 운영 반영이 승인될 때 서버가 만듭니다.
+**지금:** CLI는 아직 없습니다. console [운영 현황]과 API가 됩니다: `GET /api/v1/monitor/status`(평가·배포·수집·무결성 Job의 마지막 실행, 한 시간 넘게 멈춘 요청), `GET /monitor/integrity`(에이전트마다 마지막 무결성 점검), `GET /monitor/dev-apps`(개발 앱 목록), `POST /monitor/dashboard`(관리자: 중앙 트레이스·레지스트리·`system.billing.usage`로 사용량 대시보드). 수집 Job `aops-collect`(설정의 주기, 기본 60분)는 운영 트레이스를 `aops_traces`로 모으고, 무결성 Job `aops-integrity`(매일)는 운영 자원이 승인된 버전 그대로인지 봅니다. 둘 다 처음 운영 반영이 승인될 때 서버가 만듭니다.
 
 (설계) 개인 사용자와 관리자가 사용량·예산과 운영 중인 에이전트를 한곳에서 봅니다. 주 화면은 console의 모니터 화면이 되고(`--web`, 지금은 없음), CLI는 같은 데이터를 표로 보여 줍니다(`--watch`로 주기 갱신).
 

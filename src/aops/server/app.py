@@ -16,8 +16,7 @@ from ..dbx.service import ServiceError
 from .common import NotImplementedYet, Problem, bearer
 
 PREFIX = "/api/v1"
-WEB = Path(__file__).resolve().parent / "web"
-WEB_NEXT = Path(__file__).resolve().parent / "web-next"  # the console built from console/ (React + Databricks design system)
+WEB = Path(__file__).resolve().parent / "web"  # the console, built from console/ (React + Databricks design system)
 
 DESCRIPTION = """\
 aops의 dbx 기능을 HTTP로 엽니다. console 화면, 조직의 외부 포털, Omnigent 탭, Genie Code 스킬, CLI가 모두 이 API를 씁니다.
@@ -98,15 +97,5 @@ def create_app(*, edition: str = "dbx", cors_origins: list[str] | None = None) -
     @app.get("/", include_in_schema=False)
     def root() -> HTMLResponse:
         return HTMLResponse(page, headers={"Cache-Control": "no-cache"})  # assets carry the version, so a new server is never stale
-
-    if (WEB_NEXT / "index.html").is_file():
-        app.mount("/web-next", StaticFiles(directory=WEB_NEXT), name="web-next")
-        next_page = (WEB_NEXT / "index.html").read_text(encoding="utf-8")
-        next_page = next_page.replace("/web-next/app.js", f"/web-next/app.js?v={__version__}").replace(
-            "/web-next/style.css", f"/web-next/style.css?v={__version__}")
-
-        @app.get("/next", include_in_schema=False)
-        def next_root() -> HTMLResponse:
-            return HTMLResponse(next_page, headers={"Cache-Control": "no-cache"})
 
     return app

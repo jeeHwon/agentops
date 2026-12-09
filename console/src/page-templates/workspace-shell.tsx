@@ -47,6 +47,8 @@ export interface WorkspaceShellProps {
   newLabel?: string;
   onWorkspaceClick?: () => void;
   onUserClick?: () => void;
+  /** aops: the items of a menu under the avatar. */
+  userMenu?: ReactNode;
   onAssistantClick?: () => void;
   onAppSwitcherClick?: () => void;
   navigationFooterGroup?: string;
@@ -219,6 +221,7 @@ export function WorkspaceShell({
   newLabel = 'New',
   onWorkspaceClick,
   onUserClick,
+  userMenu,
   onAssistantClick,
   onAppSwitcherClick,
   navigationFooterGroup,
@@ -280,6 +283,7 @@ export function WorkspaceShell({
         onSearchClick={onSearchClick}
         onSearchSubmit={onSearchSubmit}
         onUserClick={onUserClick}
+        userMenu={userMenu}
         onWorkspaceClick={onWorkspaceClick}
         searchPlaceholder={searchPlaceholder}
         environmentLabel={environmentLabel}

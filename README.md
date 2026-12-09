@@ -28,11 +28,11 @@ Databricks 위에서 AI 에이전트를 만들고, 평가하고, 승인받아 �
 | --- | --- | --- | --- |
 | 만들기 | 개인용·조직용을 고르고, 종류를 고르고, SPEC 항목을 채움 | 만드는 사람 | console [새 에이전트] · `aops init` |
 | 개발 | 폴더를 고치고 셀프 체크. 코드 기반은 개발 앱으로 시험 | 참여자 · 협업자 | 편집기 + Genie Code · `aops validate` · [개발 배포] |
-| 등록 (조직용) | 지금 내용을 바뀌지 않는 버전으로 저장 | 협업자 | console [등록] · `aops register` |
+| 등록 (조직용) | 지금 내용을 바뀌지 않는 버전으로 저장 | 협업자 | console [에이전트 등록] · `aops register` |
 | 배포 요청 | 평가 → 정책대로 승인 → 운영 반영 | 협업자 → 승인자 → aops 서비스 주체 | console [배포 요청] · `aops deploy` |
-| 권한 주기 | 소비자에게 운영 에이전트 권한 | 담당자 | console [권한] · `aops promote` |
+| 권한 주기 | 소비자에게 운영 에이전트 권한 | 담당자 | console [작업 → 권한 주기] · `aops promote` |
 | 되돌리기 | 이전 운영 버전으로 배포 요청 | 협업자 | `aops deploy --version <이전 버전>` |
-| 보관 | 운영을 내리고 새 등록·배포 요청을 막음 (지우지 않음) | 협업자 → 승인자 | console [보관 요청] · `aops archive` |
+| 보관 | 운영을 내리고 새 등록·배포 요청을 막음 (지우지 않음) | 협업자 → 승인자 | console [작업 → 보관] · `aops archive` |
 
 ## 시작하기
 
@@ -49,7 +49,7 @@ git clone https://github.com/jeeHwon/agentops.git && cd agentops
 uv run --extra dbx aops admin setup --profile <프로필> --registry <catalog>.<schema> --warehouse <SQL warehouse ID> --apply
 ```
 
-aops 서버(Databricks App)와 레지스트리 테이블, 평가·배포 Job, Projects 루트(`/Workspace/aops/projects`)가 준비됩니다. 정책(승인 규칙 등)은 console의 [관리 → 정책]에서 고칩니다. 서버 주소(`https://<app>.databricksapps.com`)를 사용자에게 알려 줍니다.
+aops 서버(Databricks App)와 레지스트리 테이블, 평가·배포 Job, Projects 루트(`/Workspace/aops/projects`)가 준비됩니다. 정책(승인 규칙 등)은 console의 [정책]에서 고칩니다. 서버 주소(`https://<app>.databricksapps.com`)를 사용자에게 알려 줍니다.
 
 **조직용 스킬 기반 에이전트 한 바퀴**
 

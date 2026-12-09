@@ -1,13 +1,13 @@
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
-// The console is built into the Python package (src/aops/server/web-next) so an install needs no Node.
+// The console is built into the Python package (src/aops/server/web) so an install needs no Node.
 // Fixed names: the server adds ?v=<version> to app.js and style.css for cache busting.
 export default defineConfig({
-  base: '/web-next/',
+  base: '/web/',
   plugins: [react({ jsxImportSource: '@emotion/react', babel: { plugins: ['@emotion/babel-plugin'] } })],
   build: {
-    outDir: '../src/aops/server/web-next',
+    outDir: '../src/aops/server/web',
     emptyOutDir: true,
     sourcemap: false,
     chunkSizeWarningLimit: 6000,

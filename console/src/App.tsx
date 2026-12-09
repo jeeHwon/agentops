@@ -1,11 +1,13 @@
 import {
   BookIcon,
   ChartLineIcon,
+  DropdownMenu,
   FolderIcon,
   GavelIcon,
   RobotIcon,
   SendIcon,
   SparkleIcon,
+  Typography,
   UploadIcon,
 } from '@databricks/design-system';
 import { useEffect, useState } from 'react';
@@ -49,12 +51,44 @@ function workspaceLabel(me: Me | null): string {
   }
 }
 
+const ROLE: Record<string, string> = { developer: '개발자', approver: '승인자', admin: '관리자' };
+
+async function signOut(): Promise<void> {
+  await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => null);
+  window.location.href = '/auth/signed-out';
+}
+
 export function App(): JSX.Element {
   const route = useRoute();
   const [me, setMe] = useState<Me | null>(null);
+  const [version, setVersion] = useState<{ aops: string; edition: string } | null>(null);
   useEffect(() => {
     get<Me>('/meta/me').then(setMe).catch(() => setMe(null));
+    get<{ aops: string; edition: string }>('/meta/version').then(setVersion).catch(() => setVersion(null));
   }, []);
+  const userMenu = me && (
+    <>
+      <DropdownMenu.Label>{me.user}</DropdownMenu.Label>
+      <DropdownMenu.Label>
+        <Typography.Text color="secondary">{me.roles.map((r) => ROLE[r] || r).join(' · ')}</Typography.Text>
+      </DropdownMenu.Label>
+      {version && (
+        <DropdownMenu.Label>
+          <Typography.Text color="secondary">
+            aops {version.aops} · {version.edition}
+          </Typography.Text>
+        </DropdownMenu.Label>
+      )}
+      {me.login === 'oauth' && (
+        <>
+          <DropdownMenu.Separator />
+          <DropdownMenu.Item componentId="aops.user.logout" onClick={signOut}>
+            로그아웃
+          </DropdownMenu.Item>
+        </>
+      )}
+    </>
+  );
   const section = route.parts[0] || 'agents';
 
   return (
@@ -69,6 +103,7 @@ export function App(): JSX.Element {
       logo={<span css={{ fontWeight: 600, fontSize: 'var(--db-font-size-lg, 16px)' }}>aops</span>}
       workspaceName={workspaceLabel(me)}
       userName={me?.user}
+      userMenu={userMenu}
       showSearch={false}
       height="100vh"
     >

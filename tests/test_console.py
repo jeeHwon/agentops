@@ -20,7 +20,7 @@ from aops.server.app import create_app  # noqa: E402
 def test_root_serves_the_console_with_versioned_assets():
     client = TestClient(create_app(edition="dbx"))
     page = client.get("/")
-    assert page.status_code == 200 and "aops console" in page.text
+    assert page.status_code == 200 and "<title>aops</title>" in page.text and 'id="root"' in page.text
     assert "/web/app.js?v=" in page.text and "/web/style.css?v=" in page.text
     assert client.get("/web/app.js").status_code == 200 and client.get("/web/style.css").status_code == 200
 

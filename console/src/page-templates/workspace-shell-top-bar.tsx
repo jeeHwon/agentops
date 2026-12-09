@@ -48,6 +48,8 @@ export interface WorkspaceShellTopBarProps {
   onSearchClick?: () => void;
   onWorkspaceClick?: () => void;
   onUserClick?: () => void;
+  /** aops: the items of a menu under the avatar (DropdownMenu items); replaces onUserClick. */
+  userMenu?: ReactNode;
   onGenieClick?: () => void;
   /** @deprecated Use onGenieClick. */
   onAssistantClick?: () => void;
@@ -75,6 +77,7 @@ export function WorkspaceShellTopBar({
   onSearchClick,
   onWorkspaceClick,
   onUserClick,
+  userMenu,
   onGenieClick,
   onAssistantClick,
   onAppSwitcherClick,
@@ -305,7 +308,19 @@ export function WorkspaceShellTopBar({
             />
           </Tooltip>
         )}
-        {onUserClick ? (
+        {userMenu ? (
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild>
+              <Button
+                aria-label={`Profile options for ${userName}`}
+                componentId={`${componentId}.user`}
+                icon={userAvatar ?? <Avatar label={userName} size="sm" type="user" />}
+                type="tertiary"
+              />
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Content align="end">{userMenu}</DropdownMenu.Content>
+          </DropdownMenu.Root>
+        ) : onUserClick ? (
           <Tooltip componentId={`${componentId}.user.tooltip`} content="Profile options">
             <Button
               aria-label={`Profile options for ${userName}`}

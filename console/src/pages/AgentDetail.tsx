@@ -55,7 +55,7 @@ export function AgentDetailPage({ id, me, action, target }: { id: string; me: Me
   const events = useLoad(() => get<Page<AgentEvent>>(`/agents/${enc(id)}/events`), [id]);
   const folder = useLoad(() => get<AgentWorkspace>(`/agents/${enc(id)}/workspace`).catch(() => null), [id]);
   const ownerChange = useLoad(() => get<OwnerChange | null>(`/agents/${enc(id)}/owner-change`).catch(() => null), [id]);
-  const noCode = useLoad(() => get<{ folder_url?: string | null; dev_url?: string | null; prod_url?: string | null }>(`/no-code/agents/${enc(id)}`).catch(() => null), [id]);
+  const noCode = useLoad(() => get<{ folder_url?: string | null; dev_url?: string | null; prod_url?: string | null; prod_workspace?: string | null }>(`/no-code/agents/${enc(id)}`).catch(() => null), [id]);
   const devApp = useLoad(() => get<{ app_name?: string | null; app_url?: string | null }>(`/agents/${enc(id)}/dev-app`).catch(() => null), [id]);
   const { addSnack } = useSnackBar();
 
@@ -341,6 +341,11 @@ export function AgentDetailPage({ id, me, action, target }: { id: string; me: Me
         {LEVEL[a.service_criticality] || a.service_criticality} · {LEVEL[a.data_sensitivity] || a.data_sensitivity}
       </KeyValueListItem>
       <KeyValueListItem label="최신 버전">{a.latest_version || '–'}</KeyValueListItem>
+      {(() => {
+        // where production lives, when it is not the server's own workspace (skills are UC skills: no workspace)
+        const target = kind === 'no_code' ? nc?.prod_workspace || a.target_workspace : kind === 'code' ? a.target_workspace : null;
+        return target && target !== 'home' ? <KeyValueListItem label="운영 워크스페이스">{target}</KeyValueListItem> : null;
+      })()}
       {(() => {
         const links: [string, string | null | undefined][] = nc
           ? [['개발용 Genie', nc.dev_url], ['운영용 Genie', nc.prod_url], ['폴더', nc.folder_url]]

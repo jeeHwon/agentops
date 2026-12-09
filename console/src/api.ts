@@ -46,6 +46,8 @@ export interface Me {
   user: string;
   groups: string[];
   roles: string[];
+  /** oauth: signed in to this server (outside an app), so it can sign out */
+  login?: string;
   workspace?: { name?: string; host?: string } | null;
 }
 
