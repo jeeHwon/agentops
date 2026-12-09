@@ -22,16 +22,25 @@ import { get, type Agent, type Page } from '../api';
 import { KIND, when } from '../format';
 import { go } from '../router';
 
-type Status = '' | 'production' | 'registered' | 'archived' | 'fix';
+type Status = '' | 'production' | 'pending' | 'registered' | 'archived';
+type Evaluation = '' | 'passed' | 'review';
 
-const needsFix = (a: Agent) => ['failed', 'error', 'stale'].includes(a.last_validation || '') || a.last_review === 'fail';
+const needsReview = (a: Agent) => ['failed', 'error', 'stale'].includes(a.last_validation || '') || a.last_review === 'fail';
 
-function status(a: Agent): { label: string; color: TagColors } {
-  if (a.lifecycle === 'archived') return { label: '보관됨', color: 'charcoal' };
-  if (needsFix(a)) return { label: '검토 필요', color: 'coral' };
-  if (a.pending_gates) return { label: '승인 대기', color: 'lemon' };
-  if (a.production_version) return { label: '운영 중', color: 'lime' };
-  return { label: '등록됨', color: 'default' };
+/** Where the agent is in its life: production, waiting for approval, registered, archived. */
+function status(a: Agent): { key: Status; label: string; color: TagColors } {
+  if (a.lifecycle === 'archived') return { key: 'archived', label: '보관됨', color: 'charcoal' };
+  if (a.pending_gates) return { key: 'pending', label: '승인 대기', color: 'lemon' };
+  if (a.production_version) return { key: 'production', label: '운영 중', color: 'lime' };
+  return { key: 'registered', label: '등록됨', color: 'default' };
+}
+
+/** The last evaluation of any version (it may be newer than production, or a later run of the production version). */
+function evaluation(a: Agent): { key: Evaluation; label: string; color: TagColors } | null {
+  if (!a.last_validation) return null;
+  if (needsReview(a)) return { key: 'review', label: '검토 필요', color: 'coral' };
+  if (a.last_validation === 'running' || a.last_validation === 'queued') return { key: '', label: '평가 중', color: 'indigo' };
+  return { key: 'passed', label: '통과', color: 'lime' };
 }
 
 export function AgentsPage(): JSX.Element {
@@ -40,6 +49,7 @@ export function AgentsPage(): JSX.Element {
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('');
   const [state, setState] = useState<Status>('');
+  const [evalState, setEvalState] = useState<Evaluation>('');
 
   useEffect(() => {
     get<Page<Agent>>('/agents')
@@ -52,10 +62,11 @@ export function AgentsPage(): JSX.Element {
     return (items || []).filter(
       (a) =>
         (!kind || a.build_type === kind) &&
-        (!state || (state === 'fix' ? needsFix(a) : state === 'production' ? !!a.production_version && a.lifecycle !== 'archived' : a.lifecycle === state)) &&
+        (!state || status(a).key === state) &&
+        (!evalState || evaluation(a)?.key === evalState) &&
         (!q || `${a.agent_id} ${a.name} ${a.description || ''} ${a.owner}`.toLowerCase().includes(q)),
     );
-  }, [items, query, kind, state]);
+  }, [items, query, kind, state, evalState]);
 
   const header = <Header title="에이전트" />;
 
@@ -91,9 +102,21 @@ export function AgentsPage(): JSX.Element {
         width={140}
       >
         <SimpleSelectOption value="production">운영 중</SimpleSelectOption>
+        <SimpleSelectOption value="pending">승인 대기</SimpleSelectOption>
         <SimpleSelectOption value="registered">등록됨</SimpleSelectOption>
-        <SimpleSelectOption value="fix">검토 필요</SimpleSelectOption>
         <SimpleSelectOption value="archived">보관됨</SimpleSelectOption>
+      </SimpleSelect>
+      <SimpleSelect
+        componentId="aops.agents.evaluation"
+        id="aops-agents-evaluation"
+        placeholder="마지막 평가"
+        value={evalState}
+        onChange={(e) => setEvalState(e.target.value as Evaluation)}
+        allowClear
+        width={140}
+      >
+        <SimpleSelectOption value="passed">통과</SimpleSelectOption>
+        <SimpleSelectOption value="review">검토 필요</SimpleSelectOption>
       </SimpleSelect>
     </div>
   );
@@ -107,7 +130,7 @@ export function AgentsPage(): JSX.Element {
     content = (
       <Empty
         title={items.length ? '맞는 에이전트가 없습니다' : '아직 에이전트가 없습니다'}
-        description={items.length ? '찾는 말이나 종류·상태를 바꿔 보세요.' : '새 에이전트를 만들어 시작하세요.'}
+        description={items.length ? '찾는 말이나 종류·상태·마지막 평가를 바꿔 보세요.' : '새 에이전트를 만들어 시작하세요.'}
         button={
           items.length ? undefined : (
             <Button componentId="aops.agents.empty.new" type="primary" onClick={() => go('#/new')}>
@@ -126,11 +149,13 @@ export function AgentsPage(): JSX.Element {
           <TableHeader componentId="aops.agents.col.status">상태</TableHeader>
           <TableHeader componentId="aops.agents.col.prod">운영 버전</TableHeader>
           <TableHeader componentId="aops.agents.col.latest">최신 버전</TableHeader>
+          <TableHeader componentId="aops.agents.col.evaluation">마지막 평가</TableHeader>
           <TableHeader componentId="aops.agents.col.owner">담당자</TableHeader>
           <TableHeader componentId="aops.agents.col.updated">바뀐 시각</TableHeader>
         </TableRow>
         {rows.map((a) => {
           const s = status(a);
+          const e = evaluation(a);
           return (
             <TableRow key={a.agent_id}>
               <TableCell>
@@ -153,6 +178,15 @@ export function AgentsPage(): JSX.Element {
               </TableCell>
               <TableCell>{a.production_version || '–'}</TableCell>
               <TableCell>{a.latest_version || '–'}</TableCell>
+              <TableCell>
+                {e ? (
+                  <Tag componentId="aops.agents.evaluation-tag" color={e.color}>
+                    {e.label}
+                  </Tag>
+                ) : (
+                  '–'
+                )}
+              </TableCell>
               <TableCell>{a.owner}</TableCell>
               <TableCell>{when(a.updated_at)}</TableCell>
             </TableRow>
