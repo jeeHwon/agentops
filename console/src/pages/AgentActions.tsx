@@ -35,8 +35,40 @@ interface Rule {
   fix?: string | null;
 }
 
+export interface CheckDoc {
+  status: string;
+  source: string;
+  steps: { name: string; rules: Rule[] }[];
+}
+
+/** A self-check result: passed or not, then only the rules that did not pass. */
+export function CheckResult({ result }: { result: CheckDoc }): JSX.Element {
+  const problems = result.steps.flatMap((s) => s.rules.filter((r) => !r.passed));
+  return (
+    <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-3)' }}>
+      <Alert
+        componentId="aops.check.result"
+        type={result.status === 'passed' ? (problems.length ? 'warning' : 'success') : 'error'}
+        closable={false}
+        message={result.status === 'passed' ? (problems.length ? '통과 (확인할 것 있음)' : '통과') : '고칠 곳이 있습니다'}
+        description={`${result.source} · 기록하지 않습니다`}
+      />
+      {problems.length > 0 && (
+        <SimpleTable
+          id="aops.check.rules"
+          heads={['수준', '내용', '고치는 곳']}
+          widths={[80, undefined, 240]}
+          multiline
+          empty=""
+          rows={problems.map((r) => [r.level === 'ERROR' ? '오류' : '경고', r.message, <Typography.Text color="secondary">{r.fix || ''}</Typography.Text>])}
+        />
+      )}
+    </div>
+  );
+}
+
 function SelfCheck({ agent, versions, folder }: Props) {
-  const [result, setResult] = useState<{ status: string; source: string; steps: { name: string; rules: Rule[] }[] } | null>(null);
+  const [result, setResult] = useState<CheckDoc | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     const form = new FormData();
@@ -44,38 +76,13 @@ function SelfCheck({ agent, versions, folder }: Props) {
       if (folder?.workspace_path) form.append('workspace_path', folder.workspace_path);
       else if (versions[0]) form.append('version', versions[0].version);
     }
-    api<typeof result>('POST', `/agents/${enc(agent.agent_id)}/validations`, form).then(setResult).catch((e: Error) => setError(e.message));
+    api<CheckDoc>('POST', `/agents/${enc(agent.agent_id)}/validations`, form).then(setResult).catch((e: Error) => setError(e.message));
   }, [agent, versions, folder]);
-  const problems = (result?.steps || []).flatMap((s) => s.rules.filter((r) => !r.passed));
   return (
     <Modal componentId="aops.action.check" title="셀프 체크" visible onCancel={() => close(agent.agent_id)} footer={null} size="wide">
       {error && <Alert componentId="aops.action.check.error" type="error" closable={false} message="점검하지 못했습니다" description={error} />}
       {!result && !error && <Progress.Root value={null as unknown as number}><Progress.Indicator /></Progress.Root>}
-      {result && (
-        <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-3)' }}>
-          <Alert
-            componentId="aops.action.check.result"
-            type={result.status === 'passed' ? (problems.length ? 'warning' : 'success') : 'error'}
-            closable={false}
-            message={result.status === 'passed' ? (problems.length ? '통과 (확인할 것 있음)' : '통과') : '고칠 곳이 있습니다'}
-            description={`${result.source} · 기록하지 않습니다`}
-          />
-          {problems.length > 0 && (
-            <SimpleTable
-              id="aops.action.check.rules"
-              heads={['수준', '내용', '고치는 곳']}
-              widths={[80, undefined, 240]}
-              multiline
-              empty=""
-              rows={problems.map((r) => [
-                r.level === 'ERROR' ? '오류' : '경고',
-                r.message,
-                <Typography.Text color="secondary">{r.fix || ''}</Typography.Text>,
-              ])}
-            />
-          )}
-        </div>
-      )}
+      {result && <CheckResult result={result} />}
     </Modal>
   );
 }

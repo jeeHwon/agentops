@@ -89,7 +89,7 @@ export function AgentDetailPage({ id, me, action }: { id: string; me: Me | null;
           평가
         </DropdownMenu.Item>
         {!personal && (
-          <DropdownMenu.Item componentId="aops.agent.register" onClick={() => go(`#/register?agent=${enc(id)}`)}>
+          <DropdownMenu.Item componentId="aops.agent.register" onClick={() => go(`#/register?agent=${enc(id)}${a.build_type === 'no_code' ? '&genie=1' : folder.data?.workspace_path ? `&path=${enc(folder.data.workspace_path)}` : ''}`)}>
             새 버전 등록
           </DropdownMenu.Item>
         )}

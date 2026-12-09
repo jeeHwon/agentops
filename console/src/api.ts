@@ -147,3 +147,32 @@ export interface OwnerChange {
   version?: string | null;
   proposed_by?: string | null;
 }
+
+/** The default policy and the server settings, merged the way the old console did (admins only; others get null). */
+export type Settings = Record<string, unknown> & {
+  approvers_required?: boolean;
+  security_levels?: string[];
+  workspaces?: Record<string, { roles?: string[]; host?: string }>;
+  roles?: Record<string, string | { workspace: string } | (string | { workspace: string })[]>;
+  default_target?: string | null;
+};
+
+export async function loadSettings(): Promise<Settings | null> {
+  const [rules, settings] = await Promise.all([
+    get<{ policy: Settings }>('/admin/policies/current').then((p) => p.policy).catch(() => null),
+    get<Settings>('/admin/settings').catch(() => null),
+  ]);
+  return rules || settings ? { ...(rules || {}), ...(settings || {}) } : null;
+}
+
+/** The production workspaces (role prod; the older name target is read too). */
+export function prodWorkspaces(pol: Settings | null): string[] {
+  if (!pol) return [];
+  const role = (r: string) => (r === 'target' ? 'prod' : r);
+  const names = Object.keys(pol.workspaces || {});
+  if (pol.roles) {
+    const items = Object.entries(pol.roles).filter(([r]) => role(r) === 'prod').flatMap(([, v]) => ([] as (string | { workspace: string })[]).concat(v));
+    return items.map((i) => (typeof i === 'string' ? i : i.workspace)).filter((n) => names.includes(n));
+  }
+  return names.filter((n) => (pol.workspaces?.[n].roles || []).map(role).includes('prod'));
+}
