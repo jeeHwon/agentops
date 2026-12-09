@@ -88,18 +88,19 @@ class ProjectsMixin:
     def list_projects(self) -> list[dict[str, Any]]:
         """Registered projects and folders under the root not registered yet (shown with their key and a warning)."""
         rows = self.project_rows()
-        by_object = {r.get("folder_object_id"): r for r in rows if r.get("folder_object_id")}
+        by_object = {str(r.get("folder_object_id")): r for r in rows if r.get("folder_object_id") is not None}
+        by_path = {r.get("folder_path"): r for r in rows}
         out = [{**r, "known": True} for r in rows]
+        many = self.workspaces().configured
         for folder in self.project_folders():
-            known = by_object.get(folder["object_id"])
+            known = by_object.get(str(folder["object_id"])) or by_path.get(folder["path"])
             if known:
-                if known.get("display_name") != folder["name"]:
-                    known_out = next(o for o in out if o["project_id"] == known["project_id"])
-                    known_out["display_name"] = folder["name"]  # renamed folder: the ID stays, the name follows
+                if known.get("folder_path") != folder["path"]:  # the folder was renamed or moved: the ID stays
+                    next(o for o in out if o["project_id"] == known["project_id"])["folder_path"] = folder["path"]
                 continue
             key = rules.key_for(folder["name"], folder["object_id"])
             out.append({"project_id": key, "display_name": folder["name"], "folder_path": folder["path"],
-                        "folder_object_id": folder["object_id"], "workspace": folder["workspace"], "origin": "folder",
+                        "folder_object_id": folder["object_id"], "workspace": folder["workspace"] if many else None, "origin": "folder",
                         "status": "active", "known": False,
                         "warning": None if key == folder["name"] else "이름 규칙에 맞지 않아 바꾼 키를 ID로 씁니다"})
         return out
@@ -136,8 +137,16 @@ class ProjectsMixin:
         folder = f"{settings['root']}/{project_id}"
         wc.workspace.mkdirs(folder)
         object_id = wc.workspace.get_status(folder).object_id
-        self._set_folder_access(wc, object_id, {caller.email: "CAN_MANAGE", **{p: "CAN_EDIT" for p in participants or [] if p != caller.email}})
-        schema = self._ensure_project_schema(project_id, [caller.email] + list(participants or []))
+        try:
+            self._set_folder_access(wc, object_id, {caller.email: "CAN_MANAGE", **{p: "CAN_EDIT" for p in participants or [] if p != caller.email}})
+            schema = self._ensure_project_schema(project_id, [caller.email] + list(participants or []))
+        except Exception:
+            try:  # the folder made just now is empty: take it back so the ID can be tried again
+                if not list(wc.workspace.list(folder)):
+                    wc.workspace.delete(folder)
+            except Exception:
+                pass
+            raise
         row = {"p": project_id, "name": display_name or project_id, "path": folder, "obj": object_id,
                "ws": ws.name if self.workspaces().configured else None, "schema": schema, "by": caller.email}
         self.sql.atomic([
@@ -185,7 +194,11 @@ class ProjectsMixin:
         for who in readers:
             principal = who.split(":", 1)[1] if who.startswith(("group:", "user:")) else who
             if not revoke:
-                self.sql.run(f"GRANT USE CATALOG ON CATALOG {catalog} TO `{principal}`")
+                try:  # USE CATALOG is the catalog owner's to give; people usually have it already
+                    self.sql.run(f"GRANT USE CATALOG ON CATALOG {catalog} TO `{principal}`")
+                except Exception as error:
+                    if "PERMISSION_DENIED" not in str(error) and "MANAGE" not in str(error):
+                        raise
             self.sql.run(f"{verb} USE SCHEMA, READ VOLUME ON SCHEMA {schema} {to} `{principal}`")
 
     # ── participants ────────────────────────────────────────────────────────

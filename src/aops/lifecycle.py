@@ -358,7 +358,8 @@ def cmd_approve(args: argparse.Namespace) -> int:
         print_review(run.get("review"))
     gate = server.request("POST", f"/release-gates/{args.gate_id}/approve",
                           body={"comment": args.comment, "validation_run_id": run.get("validation_run_id")})
-    state = "배포 Job 시작" if gate["decision"] == "approved" else f"승인 {gate['approvals']}/{gate['required_approvals']}"
+    done = "운영을 내리고 보관함" if gate.get("action") == "archive" else "배포 Job 시작"
+    state = done if gate["decision"] == "approved" else f"승인 {gate['approvals']}/{gate['required_approvals']}"
     _say(f"승인: {gate['agent_id']} {gate['version']} (gate {gate['gate_id']}) → {state}")
     return 0
 

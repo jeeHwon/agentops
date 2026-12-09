@@ -84,6 +84,8 @@ class MonitoringMixin:
     def _check_app(self, agent_id: str, version: str, files: dict[str, bytes], production: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         import base64
 
+        from databricks.sdk.service.workspace import ExportFormat
+
         wc = self.client(production.get("workspace"))  # type: ignore[attr-defined]
         app = wc.apps.get(production["target"])
         source = getattr(getattr(app, "active_deployment", None), "source_code_path", None)
@@ -94,7 +96,7 @@ class MonitoringMixin:
             if rel in ("agent.toml", "app.yaml") or rel.startswith("."):
                 continue  # the deploy writes its own agent.toml and app.yaml
             try:
-                got = base64.b64decode(wc.workspace.export(f"{source}/{rel}", format="AUTO").content or "")
+                got = base64.b64decode(wc.workspace.export(f"{source}/{rel}", format=ExportFormat.AUTO).content or "")
             except Exception:
                 got = None
             if got != data:
@@ -120,6 +122,8 @@ class MonitoringMixin:
             entry: dict[str, Any] = {"kind": kind, "name": f"aops-{kind}", "job_id": None, "last": None}
             try:
                 found = next(iter(self.w.jobs.list(name=f"aops-{kind}")), None)
+                if found and kind in ("collect", "integrity") and self.config.dist_wheel:
+                    self._job(kind)  # type: ignore[attr-defined]  # scheduled Jobs follow this server's package
                 if found:
                     entry["job_id"] = found.job_id
                     run = next(iter(self.w.jobs.list_runs(job_id=found.job_id, limit=1)), None)

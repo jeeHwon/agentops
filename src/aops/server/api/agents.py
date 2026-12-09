@@ -132,7 +132,7 @@ def _server_url(request: Request) -> str:
 
 def _spec(body: "AgentCreate", owner: str) -> dict[str, Any]:
     return {"agent_id": body.name, "name": body.display_name or body.name, "build_type": body.type, "scope": body.scope,
-            "project": body.project if body.scope == "team" else "", "owner": owner,
+            "project": body.project if body.scope == "team" else None, "owner": owner,
             "owner_group": body.owner_group or "", "approvers": ", ".join(body.approvers), "service_criticality": body.service_criticality,
             "data_sensitivity": body.data_sensitivity, "security_level": body.security_level, "description": body.description or "",
             **({"target_workspace": body.target_workspace.strip()} if (body.target_workspace or "").strip() else {})}
@@ -234,7 +234,7 @@ def create_agent(body: AgentCreate, request: Request) -> AgentCreated:
         links = ([Link(label="폴더 열기", url=row["folder_url"])] if row.get("folder_url") else []) + (
             [Link(label="편집기에서 열기 (Genie Code)", url=row["open_url"])] if row.get("open_url") else [])
         return AgentCreated(agent_id=row["agent_id"], type=body.type, location=row["workspace_path"], files=row["files"],
-                            scope=row.get("scope"), project=row.get("project"),
+                            scope=row.get("scope"), project=row.get("project") or None,
                               open_file=row["open_file"], links=links)
     row = svc.create_no_code(caller, body.model_dump())
     links = [Link(label="Genie에서 열기 (개발용)", url=row["dev_url"])] if row.get("dev_url") else []

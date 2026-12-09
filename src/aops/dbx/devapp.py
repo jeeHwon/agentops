@@ -138,6 +138,7 @@ class DevAppMixin:
                                    {"source_code_path": staging, "mode": "SNAPSHOT"})
             if deploy["status"] >= 300:
                 raise RuntimeError(f"apps deploy: {deploy['error']}")
+            self._wait_deployment(caller, name, (deploy.get("body") or {}).get("deployment_id"))
             detail["shared"] = self._share_dev_app(caller, agent, name)
             url = (app or {}).get("url")
             self.sql.run(f"UPDATE {self.sql.table('deployments')} SET status = 'succeeded', app_url = :u, detail = parse_json(:dt), "
@@ -164,20 +165,54 @@ class DevAppMixin:
                 raise RuntimeError(f"개발 앱의 컴퓨트가 {wait}초 안에 켜지지 않았습니다 (상태 {state or '알 수 없음'})")
             time.sleep(5)
 
+    def _wait_deployment(self, caller: Caller, name: str, deployment_id: str | None, wait: int = STARTUP_WAIT * 2) -> None:
+        """Until the app's deployment has built and switched traffic (or failed)."""
+        if not deployment_id:
+            return
+        started = time.time()
+        while time.time() - started < wait:
+            got = self._as_user(caller.token, "GET", f"/api/2.0/apps/{name}/deployments/{deployment_id}")["body"] or {}  # type: ignore[attr-defined]
+            state = ((got.get("status") or {}).get("state") or "").upper()
+            if state == "SUCCEEDED":
+                return
+            if state in ("FAILED", "CANCELLED"):
+                raise RuntimeError(f"apps deploy: {(got.get('status') or {}).get('message') or state}")
+            time.sleep(5)
+        raise RuntimeError(f"개발 앱 배포가 {wait}초 안에 끝나지 않았습니다")
+
     def dev_experiment(self, agent: dict[str, Any], folder: str, app: dict[str, Any]) -> dict[str, str]:
-        """The dev experiment in the agent folder, made by the aops service principal; the app may write to it."""
+        """The dev experiment, made by the aops service principal; the app may write to it.
+
+        In the agent folder when the service principal can write there (a project folder, or it is a workspace admin);
+        otherwise (a personal folder) in its own home, with the owner and collaborators able to read it."""
         from databricks.sdk.service.ml import ExperimentAccessControlRequest, ExperimentPermissionLevel
 
+        from .sql import loads
+
+        def made(path: str) -> str:
+            try:
+                return self.w.experiments.get_by_name(path).experiment.experiment_id
+            except Exception:
+                return self.w.experiments.create_experiment(name=path).experiment_id
+
         path = f"{folder}/dev-traces"
+        readers: list[str] = []
         try:
-            found = self.w.experiments.get_by_name(path).experiment
-            experiment_id = found.experiment_id
-        except Exception:
-            experiment_id = self.w.experiments.create_experiment(name=path).experiment_id
+            experiment_id = made(path)
+        except Exception as error:
+            if "permission" not in str(error).lower():
+                raise
+            home = f"/Workspace/Users/{self.w.current_user.me().user_name}/aops/dev-traces"
+            self.w.workspace.mkdirs(home)
+            path = f"{home}/{agent['agent_id']}"
+            experiment_id = made(path)
+            readers = [p for p in dict.fromkeys([agent.get("owner"), *(loads(agent.get("collaborators")) or [])]) if p]
+        acl = [ExperimentAccessControlRequest(user_name=p, permission_level=ExperimentPermissionLevel.CAN_READ) for p in readers]
         principal = app.get("service_principal_client_id")
         if principal:
-            self.w.experiments.update_permissions(experiment_id, access_control_list=[
-                ExperimentAccessControlRequest(service_principal_name=principal, permission_level=ExperimentPermissionLevel.CAN_EDIT)])
+            acl.append(ExperimentAccessControlRequest(service_principal_name=principal, permission_level=ExperimentPermissionLevel.CAN_EDIT))
+        if acl:
+            self.w.experiments.update_permissions(experiment_id, access_control_list=acl)
         return {"id": str(experiment_id), "path": path}
 
     def _upload_as_user(self, caller: Caller, root: str, files: dict[str, bytes]) -> None:

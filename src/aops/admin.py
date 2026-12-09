@@ -199,6 +199,9 @@ def cmd_admin(args: argparse.Namespace) -> int:
             f"GRANT USE SCHEMA, CREATE VOLUME, SELECT, MODIFY ON SCHEMA `{catalog}`.`{schema}` TO `{sp}`",
             f"GRANT READ VOLUME ON VOLUME `{catalog}`.`{schema}`.`aops_dist` TO `{sp}`",
         ]
+        # project schemas (versions, UC skills) are made by the service principal in the project catalog
+        project_catalog = ((current or {}).get("body", {}).get("project_catalog") or getattr(args, "project_catalog", None) or catalog)
+        grants.append(f"GRANT USE CATALOG, CREATE SCHEMA ON CATALOG `{project_catalog}` TO `{sp}`")
         if git:  # the Git mirror calls GitHub through this connection; only the aops service principal may use it
             grants.append(f"GRANT USE CONNECTION ON CONNECTION `{git['connection']}` TO `{sp}`")
         readers = ((current or {}).get("body", {}).get("trace") or {}).get("readers") or getattr(args, "trace_readers", None)

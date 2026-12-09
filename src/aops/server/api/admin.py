@@ -94,6 +94,7 @@ class PolicyChange(BaseModel):
                                          description="코드 기반 agent.toml에 선언할 수 있는 도구 (<종류>:<대상 패턴>). 비면 모두 허용")
     code_models: list[str] | None = Field(None, examples=[["databricks-claude-sonnet-4-6"]], description="코드 기반이 쓸 수 있는 모델. 비면 모두 허용")
     code_only_tools: Literal["WARN", "ERROR"] | None = Field(None, description="코드 안에만 있는 도구(선언하지 않은 Python 도구·MCP·API 호출)의 수준. 기본 WARN")
+    dev_traces: bool | None = Field(None, description="true: 이 정책의 프로젝트는 개발 실험의 트레이스도 중앙(aops_traces)으로 모은다. 기본 false")
 
 
 class PolicySet(BaseModel):

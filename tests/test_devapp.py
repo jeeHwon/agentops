@@ -39,6 +39,8 @@ def service(calls):
 
     def as_user(token, method, path, body=None, host=None):
         calls.append((method, path, body))
+        if method == "GET" and "/deployments/" in path:
+            return {"status": 200, "body": {"status": {"state": "SUCCEEDED"}}, "error": None}
         if method == "GET" and path.startswith("/api/2.0/apps/"):
             return {"status": 404, "body": None, "error": "not found"} if len(calls) == 1 else \
                 {"status": 200, "body": {"url": "https://dev.app", "compute_status": {"state": "ACTIVE"}, "service_principal_client_id": "sp-1"},
