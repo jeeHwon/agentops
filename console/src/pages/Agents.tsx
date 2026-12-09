@@ -22,14 +22,15 @@ import { get, type Agent, type Page } from '../api';
 import { KIND, when } from '../format';
 import { go } from '../router';
 
-type Status = '' | 'production' | 'pending' | 'registered' | 'archived';
+type Status = '' | 'production' | 'pending' | 'registered' | 'personal' | 'archived';
 type Evaluation = '' | 'passed' | 'review';
 
 const needsReview = (a: Agent) => ['failed', 'error', 'stale'].includes(a.last_validation || '') || a.last_review === 'fail';
 
-/** Where the agent is in its life: production, waiting for approval, registered, archived. */
+/** Where the agent is in its life: production, waiting for approval, registered, archived (a personal agent is never registered). */
 function status(a: Agent): { key: Status; label: string; color: TagColors } {
   if (a.lifecycle === 'archived') return { key: 'archived', label: '보관됨', color: 'charcoal' };
+  if (a.scope === 'personal') return { key: 'personal', label: '개인용', color: 'default' };
   if (a.pending_gates) return { key: 'pending', label: '승인 대기', color: 'lemon' };
   if (a.production_version) return { key: 'production', label: '운영 중', color: 'lime' };
   return { key: 'registered', label: '등록됨', color: 'default' };
@@ -104,6 +105,7 @@ export function AgentsPage(): JSX.Element {
         <SimpleSelectOption value="production">운영 중</SimpleSelectOption>
         <SimpleSelectOption value="pending">승인 대기</SimpleSelectOption>
         <SimpleSelectOption value="registered">등록됨</SimpleSelectOption>
+        <SimpleSelectOption value="personal">개인용</SimpleSelectOption>
         <SimpleSelectOption value="archived">보관됨</SimpleSelectOption>
       </SimpleSelect>
       <SimpleSelect
