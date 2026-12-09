@@ -69,6 +69,7 @@
 | `aops evaluate` | `POST /api/v1/agents/{agent_id}/evaluations` |
 | `aops register` | `POST /api/v1/agents/{agent_id}/registrations`<br>`POST /api/v1/agents/{agent_id}/registrations/plan` |
 | `aops owner-change` | `GET /api/v1/agents/{agent_id}/owner-change`<br>`POST /api/v1/agents/{agent_id}/owner-change` |
+| `aops deploy --dev` | `POST /api/v1/agents/{agent_id}/dev-deployments`<br>`GET /api/v1/agents/{agent_id}/dev-app` |
 | `aops archive` | `POST /api/v1/agents/{agent_id}/archive-requests` |
 | `aops unarchive` | `POST /api/v1/agents/{agent_id}/unarchive` |
 | `aops deploy` | `POST /api/v1/agents/{agent_id}/deploy-requests` |

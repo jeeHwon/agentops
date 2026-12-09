@@ -610,12 +610,13 @@ def _deploy_app(w: Any, args: argparse.Namespace, wheel_path: str | None, me: st
 # - files: read the requester's UC skill (load)
 # - genie: make, copy or move the dev Genie space of a no-code agent with the author's rights
 # - workspace.workspace: write a new agent's template into the requester's workspace folder
+# - apps: make and deploy the dev app of a code agent (agent-bricks-<ID>-dev) as the person who pressed [개발 배포]
 # Who the requester is and their groups (so the console in a browser knows owners, approvers and admins like
 # the CLI does) come with the default scopes every app gets (iam.current-user:read, iam.access-control:read);
 # they cannot be set and are not listed here.
 # What the server does with the requester's own token: workspace folders (skill·code agents), Genie spaces (no-code),
 # and the lists of the new-agent screen (Unity Catalog tables they may SELECT, SQL warehouses), read-only.
-USER_SCOPES = ("files", "genie", "workspace.workspace", "catalog.catalogs:read", "catalog.schemas:read", "catalog.tables:read",
+USER_SCOPES = ("files", "genie", "workspace.workspace", "apps", "catalog.catalogs:read", "catalog.schemas:read", "catalog.tables:read",
                "sql:read")
 IDENTITY_SCOPES = ("iam.current-user:read",)
 

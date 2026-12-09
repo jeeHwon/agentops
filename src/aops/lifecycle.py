@@ -254,6 +254,8 @@ def cmd_deploy(args: argparse.Namespace) -> int:
     server, name = _target(args)
     if args.cancel:
         return _cancel(server, name)
+    if getattr(args, "dev", False):
+        return _dev_deploy(server, name)
     gate = server.request("POST", f"/agents/{name}/deploy-requests", body={"version": args.version, "reason": args.reason})
     _say(f"배포 요청: {name} {gate['version']} (변경 폭 {gate['upgrade_type']}, 평가 {gate['validation_policy_mode']}, "
          f"승인 {gate['approval_mode']})")
@@ -277,6 +279,27 @@ def cmd_deploy(args: argparse.Namespace) -> int:
             return 0
         time.sleep(3)
 
+
+
+def _dev_deploy(server: Server, name: str) -> int:
+    """`aops deploy --dev`: the dev app agent-bricks-<ID>-dev, no approval, with my own token."""
+    row = server.request("POST", f"/agents/{name}/dev-deployments", body={})
+    if row["status"] == "manual":
+        _say(row.get("note") or "이 워크스페이스에서는 직접 만듭니다")
+        for step in row.get("steps") or []:
+            _say(f"  {step}")
+        return 0
+    _say(f"개발 배포: {row['app_name']} (앱을 켜고 올리는 중)")
+    while True:
+        time.sleep(5)
+        app = server.request("GET", f"/agents/{name}/dev-app")
+        last = app.get("last") or {}
+        if last.get("status") in ("succeeded", "failed"):
+            if last["status"] == "succeeded":
+                _say(f"  개발 앱: {app.get('app_url') or app['app_name']}")
+                return 0
+            _say(f"  실패: {(last.get('detail') or {}).get('error')}")
+            return 1
 
 
 def person_decides(gate: dict[str, Any]) -> bool:
@@ -496,6 +519,7 @@ def add_commands(sub: argparse._SubParsersAction) -> dict[str, Any]:
     p.add_argument("--version")
     p.add_argument("--reason")
     p.add_argument("--cancel", action="store_true", help="진행 중인 배포 요청 취소 (요청자·담당 팀)")
+    p.add_argument("--dev", action="store_true", help="코드 기반: 승인 없이 개발 앱 agent-bricks-<ID>-dev에 띄움 (내 토큰, 로컬 모드)")
     p = sub.add_parser("gates", help="배포 요청 목록 (기본: 내가 승인할 차례인 것). gate ID를 주면 그 요청의 평가 리포트")
     p.add_argument("gate_id", nargs="?", help="이 배포 요청의 평가 리포트(체크리스트·근거·의견)를 본다")
     p.add_argument("--mine", action="store_true", help="내가 낸 요청")

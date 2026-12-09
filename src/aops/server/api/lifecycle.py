@@ -53,7 +53,27 @@ class DeployRequest(BaseModel):
     version: str | None = Field(None, examples=["1.2.0"], description="배포할 등록 버전. 노코드는 비운다(개발용 정의를 스냅샷으로 뜬다). 되돌리기는 이전 버전")
     reason: str | None = Field(None, examples=["벤치마크 문항 보강"], description="요청 사유")
     target_workspace: str | None = Field(None, description="`--target`. 비우면 현재 워크스페이스")
-    dev: bool = Field(False, description="`--dev`: 승인 없는 개인 시험 배포 (agent-bricks-d<사용자 해시 4자>-<이름>)")
+    dev: bool = Field(False, description="`--dev`: 승인 없는 개발 배포 (코드 기반, 개발 앱 agent-bricks-<ID>-dev). POST /agents/{agent_id}/dev-deployments와 같다")
+    workspace_path: str | None = Field(None, description="`--dev`: 띄울 에이전트 폴더 (비우면 만든 곳)")
+
+
+class DevDeployment(BaseModel):
+    deployment_id: str | None = Field(None, description="개발 배포 기록 (manual이면 비어 있음)")
+    agent_id: str
+    app_name: str = Field(examples=["agent-bricks-price-helper-dev"])
+    status: Literal["running", "succeeded", "failed", "manual"] = Field(
+        description="running: 앱을 켜고 올리는 중 · manual: 관리와 개발 워크스페이스가 달라 사람이 그 워크스페이스에서 만든다(steps)")
+    app_url: str | None = None
+    steps: list[str] = Field(default_factory=list, description="manual: 그 워크스페이스의 웹 터미널에서 칠 명령")
+    note: str | None = None
+
+
+class DevApp(BaseModel):
+    agent_id: str
+    app_name: str
+    app_url: str | None = None
+    state: str | None = Field(None, examples=["ACTIVE", "STOPPED"], description="개발 앱 컴퓨트 상태 (aops 서비스 주체가 볼 수 있을 때)")
+    last: dict | None = Field(None, description="마지막 개발 배포: deployment_id, status, started_at, ended_at, detail(폴더·실험·공유·오류)")
 
 
 class PromoteRequest(BaseModel):
@@ -364,11 +384,27 @@ def decide_owner_change(agent_id: str, body: OwnerChangeDecision, request: Reque
     "/agents/{agent_id}/deploy-requests", status_code=201, summary="운영 반영 요청 (Gate → 승인 → 배포 Job)",
     **command("aops deploy", DBX, note="Gate(검증·평가 결과)를 확인하고 승인을 받으면 배포 Job이 운영 버전을 내보낸다: 노코드 운영용 Genie Agent 복제, 코드 운영 앱 배포, 스킬 레지스트리 상태 운영과 UC Skill 내용. 노코드는 `version` 없이 요청하고 Gate가 개발용 정의를 스냅샷으로 뜬다. 같은 에이전트에 진행 중인 요청이 있으면 409. 되돌리기는 이전 버전을 deploy한다. `dev=true`면 승인 없이 개인 시험 배포를 시작하고 배포를 돌려준다."),
 )
-def deploy(agent_id: str, body: DeployRequest, request: Request) -> ReleaseGate | Deployment:
+def deploy(agent_id: str, body: DeployRequest, request: Request) -> ReleaseGate | Deployment | DevDeployment:
     svc = service_for("aops deploy")
     if body.dev:
-        raise todo("aops deploy --dev")
+        return DevDeployment(**svc.dev_deploy(caller_of(request, svc), agent_id, body.workspace_path))
     return _gate(svc.request_deploy(caller_of(request, svc), agent_id, body.version, body.reason))
+
+
+@router.post("/agents/{agent_id}/dev-deployments", status_code=202, summary="개발 배포 (코드 기반 개발 앱)", **command("aops deploy --dev", DBX, note=(
+    "[개발 배포] 버튼. 협업자(개인용은 본인). 승인 없이, 누른 사람의 토큰으로 개발 앱 agent-bricks-<ID>-dev를 만들고(없으면) 폴더 파일을 "
+    "그 사람 홈의 준비 폴더에 올려 배포한다(앱의 사용자 권한 범위 apps). Runtime Store·메모리·세션 저장소 없이 로컬 모드로 돈다. "
+    "추적 실험은 aops 서비스 주체가 에이전트 폴더에 만들고 개발 앱에 쓰기 권한을 준다. 협업자에게 앱 CAN_MANAGE. "
+    "관리와 개발 워크스페이스가 다르면 그 워크스페이스에서 칠 명령을 돌려준다(manual)")))
+def dev_deploy(agent_id: str, body: DeployRequest, request: Request) -> DevDeployment:
+    svc = service_for("aops deploy --dev")
+    return DevDeployment(**svc.dev_deploy(caller_of(request, svc), agent_id, body.workspace_path))
+
+
+@router.get("/agents/{agent_id}/dev-app", summary="개발 앱 상태", **command("aops deploy --dev", DBX, screen="console 에이전트"))
+def dev_app(agent_id: str, request: Request) -> DevApp:
+    svc = service_for("aops deploy --dev")
+    return DevApp(**svc.dev_app(caller_of(request, svc), agent_id))
 
 
 @router.post(

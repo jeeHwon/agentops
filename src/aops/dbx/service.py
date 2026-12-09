@@ -32,6 +32,7 @@ from .progress import Progress
 from .git import GitHub, GitSettings, commit_message, proxy_transport
 from .browse import BrowseMixin
 from .clients import WorkspacesMixin
+from .devapp import DevAppMixin
 from .projects import ProjectsMixin
 from .nocode import NoCodeMixin
 from .userspace import UserSpaceMixin
@@ -108,7 +109,7 @@ class Config:
         return self.registry.split(".")[1]
 
 
-class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, BrowseMixin, WorkspacesMixin):
+class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, BrowseMixin, WorkspacesMixin):
     def __init__(self, config: Config, workspace: Any = None):
         from databricks.sdk import WorkspaceClient
 

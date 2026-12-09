@@ -429,6 +429,23 @@ async function agentPage(root, id, params) {
     kind === "code" && agent.production_version ? get(`/agents/${enc(id)}/deployments`).catch(() => ({ items: [] })) : null,
     get(`/agents/${enc(id)}/owner-change`).catch(() => null)]);
   const appUrl = deploys ? (deploys.items.find((d) => d.status === "succeeded" && d.app_url) || {}).app_url || null : null;
+  const dev = kind === "code" ? await get(`/agents/${enc(id)}/dev-app`).catch(() => null) : null;
+  const devLast = dev && dev.last;
+  const devState = !devLast ? "wait" : devLast.status === "failed" ? "bad" : devLast.status === "running" ? "run" : "done";
+  const devText = !devLast ? "아직 개발 앱 없음" : devLast.status === "running" ? "개발 앱을 켜고 올리는 중"
+    : devLast.status === "failed" ? `실패: ${(devLast.detail || {}).error || ""}` : dev.app_url ? h("a", { class: "ext", href: dev.app_url, target: "_blank" }, dev.app_name) : dev.app_name;
+  const devDeploy = async () => {
+    try {
+      const r = await post(`/agents/${enc(id)}/dev-deployments`, { workspace_path: null });
+      if (r.status === "manual") {
+        modal("개발 앱은 그 워크스페이스에서 만듭니다", h("div", {}, h("p", {}, r.note), h("div", { class: "cmd" }, (r.steps || []).join("\n"))),
+          [{ label: "닫기", run: (close) => close() }]);
+        return;
+      }
+      toast(`개발 배포를 시작했습니다: ${r.app_name}`, "ok");
+      setTimeout(render, 4000);
+    } catch (e) { fail(e); }
+  };
   const openGate = gates.items.find((g) => ["validating", "pending_approval"].includes(g.decision));
   const lastGate = gates.items[0];
   const link = (url, text) => url ? h("a", { class: "ext", href: url, target: "_blank" }, text, icon("external", 12)) : h("span", { class: "muted" }, "–");
@@ -444,6 +461,8 @@ async function agentPage(root, id, params) {
     { key: "selfcheck", state: "info", title: "셀프 체크", text: "언제든 · 기록 안 함",
       act: stepBtn("selfcheck", () => openSelfCheck(id, noCode ? {} : ws ? { workspace_path: ws.workspace_path } : { version: latest && latest.version }),
         noCode ? !nc || !nc.dev_space_id || !isCollab : !ws && !latest) },
+    kind === "code" ? { key: "edit", state: devState, title: "개발 시험", text: devText,
+      act: isCollab ? h("button", { class: "btn small", onclick: () => devDeploy() }, "개발 배포") : null } : null,
     { key: "register", state: personal ? "na" : latest ? "done" : "wait", title: "등록",
       text: personal ? "개인용은 등록하지 않음" : latest ? `최신 ${latest.version} · ${when(latest.registered_at || latest.created_at)}`
         : noCode ? "개발용 Genie의 지금 정의를 버전으로" : "아직 버전 없음",
@@ -460,7 +479,7 @@ async function agentPage(root, id, params) {
       text: agent.production_version ? `운영 ${agent.production_version}` : "아직 운영 버전 없음",
       act: kind === "code" ? link(appUrl, "운영 앱") : noCode ? link(nc && nc.prod_url, "운영용 Genie") : agent.production_version ? h("span", { class: "muted" }, "UC Skill") : null },
   ];
-  const stepper = h("ol", { class: "lifecycle", "data-tour": "lifecycle" }, steps.map((st) => h("li", { class: `st ${st.state}`, "data-tour": `step-${st.key}` },
+  const stepper = h("ol", { class: "lifecycle", "data-tour": "lifecycle" }, steps.filter(Boolean).map((st) => h("li", { class: `st ${st.state}`, "data-tour": `step-${st.key}` },
     h("div", { class: "dot" }, icon(st.state === "done" ? "check" : st.state === "bad" ? "alert" : STEP_ICON[st.key], 15)),
     h("div", { class: "body" }, h("div", { class: "t" }, st.title), h("div", { class: "s" }, st.text), st.act ? h("div", { class: "a" }, st.act) : null))));
 

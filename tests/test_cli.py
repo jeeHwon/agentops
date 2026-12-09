@@ -57,7 +57,7 @@ def test_admin_setup_adds_user_scopes_with_an_app_update_and_checks_them(capsys)
     assert calls[0] == ("aops-server", "user_api_scopes", wanted)
     out = capsys.readouterr().out
     assert state["scopes"] == wanted and "catalog.tables:read" in wanted and "sql:read" in wanted
-    assert "더함: genie, workspace.workspace, catalog.catalogs:read" in out and "다시 열어 동의" in out
+    assert "더함: genie, workspace.workspace, apps, catalog.catalogs:read" in out and "다시 열어 동의" in out
 
     state["scopes"] = ["files"]
     original = admin.USER_SCOPES
