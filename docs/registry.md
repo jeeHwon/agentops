@@ -1,93 +1,103 @@
-# 레지스트리·승인 (dbx)
+# 레지스트리 · 정책 · 승인 (dbx)
 
-[README](../README.md) · [개요](overview.md) · [명령어](commands.md) · [프로젝트 폴더](project.md) · [레지스트리·승인](registry.md) · [API](api.md) · [console](console.md) · [앱 밖에 띄우기](container.md) · [여러 워크스페이스](workspaces.md)
+[README](../README.md) · [개요](overview.md) · [명령어](commands.md) · [에이전트 폴더](project.md) · [레지스트리·정책·승인](registry.md) · [API](api.md) · [console](console.md) · [앱 밖에 띄우기](container.md) · [여러 워크스페이스](workspaces.md)
 
-> **지금 동작하는 범위:** 스킬 기반·코드 기반·노코드(코드 기반의 품질 평가 제외). 정책은 `aops admin setup`의 옵션이나 console 정책 화면(관리자)으로 정하고, 승인은 console 배포 요청함이나 `aops gates`·`approve`·`reject`(aops 서버의 승인 API)로 합니다. `aops admin policy`는 설계입니다. 아래에서 **지금:**으로 표시한 줄이 현재 구현입니다.
+aops의 규칙은 둘로 나뉩니다. **정책**은 프로젝트마다 다를 수 있는 평가·승인 규칙이고, **설정**은 설치 전체에 하나뿐인 값입니다. 둘 다 레지스트리의 `policies` 테이블에 버전과 함께 남습니다.
 
-## 관리자 정책
+## 정책
 
-"조직에 배포하려면 지켜야 할 형식"입니다. Delta `policies`에 버전이 붙어 저장되고, evaluate Job·aops 서버·배포 Job이 같은 정책 버전을 읽습니다. 정책은 코드로만 강제합니다. 사람의 판단이 들어가는 곳은 승인 하나입니다.
+- 관리자가 정책에 이름을 붙여 여러 개 만들고(예: `default`, `strict`, `auto-deploy`), 프로젝트마다 하나 지정합니다(console [프로젝트] 또는 `aops project policy`).
+- 지정하지 않은 프로젝트와 개인용 에이전트는 조직 기본 정책 `default`를 따릅니다.
+- 정책을 만들고 고치는 것은 관리자만 합니다(console [관리 → 정책]). 고칠 때마다 새 버전이 생기고, 버전 번호는 모든 정책에 걸쳐 하나씩 늡니다.
+- 배포 요청과 평가는 시작할 때의 정책 버전을 끝까지 씁니다.
 
-| 항목 | 예 | 보는 단계 |
+| 항목 | 정하는 것 |
+| --- | --- |
+| 평가 강제 `validation_mode` | `mandatory`(통과한 평가 필요, 기본) · `optional`(실패해도 승인자에게) · `exempt`(평가 없음) |
+| 승인 규칙 `approval_rules` | 위에서부터 "조건(SPEC 값) → 필요한 승인(그룹·수, 또는 자동)". 처음 맞는 규칙을 씀 |
+| 기본 승인 | 맞는 규칙이 없을 때: `approval_mode`(`required` · `optional` · `auto`), `approver_group`, `required_approvals` |
+| 직무 분리 `separation` | `no_self`(본인 승인 금지, 기본) · `no_team`(담당자·담당 팀·협업자도 승인 못 함) · `self_allowed`(본인 승인 허용, 기록에 남음) |
+| 지정 승인자 필수 `approvers_required` | true면 SPEC.md `approvers`가 비었을 때 ERROR |
+| SPEC 필수 항목 `spec_required` | 꼭 채울 항목과 허용 값. 어기면 셀프 체크·평가 ERROR |
+| 내용 검토 추가 항목 `review_checklist` | 이 정책에서만 보는 `- <id>: <통과 조건>` 줄 |
+| 코드 기반 도구·모델 | `code_tools`(선언할 수 있는 `<종류>:<대상>`), `code_models`(쓸 수 있는 모델), `code_only_tools`(코드에만 있는 도구의 수준 `WARN`·`ERROR`). 비면 모두 허용 |
+| 품질 · 노코드 기준 | `evaluate`(중요도별 정확도 기준 등), `review`(검토 모델과 한도), `no_code`(Genie 정의 규칙과 통과 기준) |
+| 개발 트레이스 수집 `dev_traces` | true면 이 정책의 프로젝트는 개발 실험의 트레이스도 중앙으로 모음 (기본 false) |
+| 개발용 예외 `dev_approvers` | 혼자 시험할 때만. 이 사람들은 본인 요청도 승인하고, 승인마다 예외로 기록 |
+
+## 승인
+
+요청 때 정책과 SPEC 값으로 **필요한 승인 자리**를 정하고, 요청 기록에 남깁니다.
+
+| 자리 | 누가 채우나 |
+| --- | --- |
+| 그룹 자리 (규칙이 그룹을 정함) | 그 그룹 사람만. 지정 승인자로 대신할 수 없음 |
+| 그룹 없는 자리 | 에이전트의 지정 승인자. 없으면 정책의 기본 승인 그룹(그룹도 없으면 요청자가 아닌 누구나) |
+| 지정 승인자 자리 | 에이전트에 지정 승인자가 있는데 그룹 없는 자리가 없을 때(그룹 규칙, 자동 규칙) 그중 1명 |
+
+- 자리가 하나도 없으면 자동 승인입니다. 평가에서 사람이 봐야 할 것(내용 검토 부적합, 품질 미달, `optional`에서 형식 실패)이 나오면 자동이어도 기본 승인 그룹 1명이 결정합니다.
+- 한 사람의 승인은 한 자리만 채웁니다. 모든 자리가 차면 운영 반영이 시작됩니다.
+- 지정 승인자도 직무 분리를 따릅니다. 지정 승인자를 고르는 것으로 정책의 승인을 줄일 수는 없습니다.
+- 담당자와 지정 승인자는 레지스트리에 기록된 값이 기준입니다. SPEC.md에서 바꿔 등록하면 지금 담당자가 확인해야 반영합니다.
+- 보관 요청도 같은 규칙으로 승인합니다.
+
+| 예 | 규칙 |
+| --- | --- |
+| 상위 승인 필수 | 조건 없음 → `ai-leads` 1명 |
+| 자동 배포 | 조건 없음 → 자동 (지정 승인자가 있으면 그중 1명) |
+| 나누기 | 민감도 `confidential`·`personal` → `ai-leads` 1명, 중요도 `low` + 민감도 `public` → 자동, 나머지 → 기본 |
+
+## 설정
+
+설치 전체에 하나입니다. `aops admin setup`으로 바꾸고, console [관리 → 정책]에서 봅니다.
+
+| 항목 | 정하는 것 | 옵션 |
 | --- | --- | --- |
-| 필수 정보 | 소유 팀·담당자·데이터 등급·설명, 이름 규칙 | evaluate (validate는 같은 검사를 참고용으로) |
-| 소스 | 등록된 버전, 금지 파일·비밀값 없음 | evaluate |
-| 실행 구성 | 에이전트 서버 종류, 허용 하네스·SDK 버전 범위, 허용 Model service·MCP, 도구 권한 방식 | evaluate |
-| 가드레일 | 데이터 등급별 필수 층·규칙·Gateway 정책, 레드팀 최소 통과율 | evaluate, 배포 Job |
-| 평가 | 평가셋, 중요도별 최소 정확도(`evaluate.accuracy_min`), 답변·판정 모델, 회귀 허용 수 | evaluate |
-| 내용 검토 | 검토 모델(`review.model`)과 호출 한도. 검토 기준·체크리스트는 `review_prompts`(공통·종류별 프롬프트, 버전) | evaluate |
-| 노코드 | Genie 정의 작성 규칙과 수준(오류·경고), 서비스 중요도별 벤치마크 정확도 기준 | evaluate |
-| 운영 기록 | 배포 에이전트의 MLflow tracing·Apps telemetry | 배포 Job |
-| 평가 방식 (`validation_mode`) | `mandatory`(기본, 통과한 평가 필요)·`optional`(평가는 돌리고, 실패해도 결과를 남긴 채 승인자가 판단)·`exempt`(평가 없음) | deploy |
-| 승인 | 지정 승인자 필수 여부(`approvers_required`), 개발용 예외 승인자(`dev_approvers`: 본인 요청도 승인, 예외로 기록, 운영에서는 비움), 승인 그룹(지정 승인자가 없을 때), 필요한 승인 수, 자기 승인 금지, 승인 방식(`required` 기본·`optional`(SPEC 중요도 `low`이고 민감도 `public`·`internal`이면 자동, 아니면 승인자)·`auto`), 결재 채널(console 기본·외부 결재 확장). 에이전트의 SPEC.md `approvers`가 있으면 그 승인자만 승인하고 자동 승인하지 않음 | deploy, console 화면 |
-| 보안 등급 | 등급 목록, 등급별 공개 범위 | evaluate, promote |
-| 재검증 | 정책이 바뀌면 이전 정책의 평가로 배포할 수 있는지 | deploy |
+| 워크스페이스 · 역할 | 개발·운영 워크스페이스, 개발 워크스페이스의 `team_agents`, 운영 데이터 카탈로그, 다른 워크스페이스 자격 | `--workspace`, `--workspace-secret-scope` ([여러 워크스페이스](workspaces.md)) |
+| 프로젝트 | Projects 루트(기본 `/Workspace/aops/projects`), 프로젝트 카탈로그(기본 운영용 카탈로그), 이름 형식(정규식) | `--project-root`, `--project-catalog`, `--project-name-pattern` |
+| 보안 등급 | SPEC.md `security_level`에 쓸 수 있는 값 (기본 general · important · secret) | – |
+| 스킬의 운영 반영 대상 | `auto`(UC 스킬, 쓸 수 없으면 레지스트리만) · `registry`(늘 레지스트리만) | `--skill-target` |
+| 트레이스 | 수집 주기(분, 기본 60), 트레이스 읽기 그룹 | `--trace-interval`, `--trace-readers` |
+| Git 사본 | 쓸지 여부와 저장소 | `--git-connection`, `--git-owner`, `--no-git` |
 
-- 개발 단계의 기록·가드레일·평가 여부는 정책 항목이 될 수 없습니다. 정책은 등록·배포되는 결과물만 봅니다.
-- 정책을 올리는 명령은 `aops admin policy set`입니다(설계).
-- **지금:**
-  - 정책은 `aops admin setup --validation-mode mandatory|optional|exempt --approval-mode required|optional|auto --approver-group <그룹>`으로 정합니다. 승인 수는 1명, 보안 등급은 `general`·`important`·`secret`입니다. 정책이 없으면 `mandatory`·`required`를 씁니다. 세 가지 평가 방식과 세 가지 승인 방식이 모두 위 표의 뜻대로 동작합니다.
-  - 평가(Gate) 단계: 형식([셀프 체크 규칙](validate.md): 스킬 `format`·`config`·`instructions`·`skills`·`evals`, 코드 `format`·`config`·`project`, 노코드 `format`·`definition`, 모두 `secrets`) → 내용 검토 `review`(모델이 모든 파일을 읽고 프롬프트 체크리스트로 리포트) → 품질 `evaluate`(스킬 평가셋 채점·노코드 벤치마크와 회귀, 코드는 다음 단계) → 노코드 `integrity` → `record`. 형식의 ERROR, `integrity`, `record`가 실패하면 반려합니다. `review`·`evaluate`의 부적합·기준 미달은 반려하지 않고 승인자가 리포트를 보고 판단합니다(자동 승인하지 않음). 셀프 체크(`aops validate`)는 형식 단계만 바로 돌리고 기록하지 않습니다. 단계 설명은 [명령어](commands.md#aops-evaluate)
-  - 가드레일·호환 검사, 보안 등급별 공개 범위, 재검증 규칙은 설계입니다.
+## aops 서버와 aops 서비스 주체
 
-## aops 서버
-
-조직이 함께 쓰는 Databricks App 하나입니다. aops API(`/api/v1`)와 console 화면을 엽니다. `aops admin setup`이 배포하고, Omnigent UI와 Custom Front도 이 API에 붙습니다.
-
-- **레지스트리:** 에이전트, 버전, 평가(Gate) 결과, 배포 위치
-- **배포 요청·승인:** 승인자에게만 [승인]·[반려] 버튼이 보입니다. 배포 승인·반려는 aops API의 승인 경로로만 하고, 기본 화면이 console 화면입니다. custom 에디션에서는 Custom Front가 같은 API를 부릅니다
-- **모니터링:** `aops monitor`와 같은 데이터
-- **배포 이력**
-- 레지스트리 쓰기, Job 실행, UC Skill·권한 변경은 서버의 서비스 주체가 합니다. 사람은 요청만 하고, 레지스트리는 조회만 합니다.
-- **지금:** API와 console 화면(에이전트·배포 요청함·정책 등)이 동작합니다. 승인자는 console 배포 요청함이나 `aops gates`·`aops approve`·`aops reject`로 결재합니다(같은 승인 API). 모니터링 화면과 세션 실행 경로는 아직 없고 [API](api.md)의 "지금 상태"대로 `501`입니다. 요청자 본인 승인·반려와 승인 그룹 밖의 결재는 서버가 막고, 요청자는 `aops deploy --cancel`로 취소합니다. 서버 코드는 `/Workspace/aops/server/<앱>`에 있고 워크스페이스 관리자만 고칠 수 있습니다.
+- 조직에 aops 서버(Databricks App) 하나를 관리 워크스페이스에 둡니다. API(`/api/v1`)와 console 화면을 엽니다.
+- 레지스트리와 버전 파일 쓰기, 프로젝트 폴더·스키마 만들기와 참여자 권한, 평가·배포·수집·무결성 Job, 운영 자원 만들기·바꾸기·내리기, 권한 주기는 aops 서비스 주체가 합니다. 사람은 요청하고, 서버가 판정하고 기록한 뒤 실행합니다.
+- 사람이 자기 권한으로 하는 일은 에이전트 폴더 고치기, 개발용 Genie 만들기, 개발 앱 만들기(서버가 그 사람의 토큰으로), 내 테이블·warehouse 고르기입니다.
 
 ## 권한과 가져오기
 
-`promote`가 Databricks 권한을 주고, Databricks가 그 권한을 강제합니다. aops는 부여·회수 이력을 남깁니다.
-
 | 종류 | `promote`가 주는 권한 | 가져오기 (`load`) |
 | --- | --- | --- |
-| 노코드 | 운영용 Genie Agent `CAN RUN` (공개 그룹은 배포 때 자동) | Genie Agent 링크 |
-| 코드 | 운영 앱 `CAN USE` | 앱 링크 |
-| 스킬 | UC Skill `READ_VOLUME` | 운영 버전을 내 PC 폴더로 |
+| 스킬 기반 | UC 스킬 `READ_VOLUME` (레지스트리만이면 aops 기록) | 운영 버전을 내 PC 폴더로 |
+| 코드 기반 | 운영 앱 `CAN_USE` | 앱 링크 |
+| 노코드 | 운영용 Genie `CAN_RUN` (SPEC의 소비자 그룹은 운영 반영 때 바로) | Genie 링크 |
 
-스킬 기반은 시점마다 보이는 것이 다릅니다. (**지금 동작**)
-
-| 시점 | 목록 (`list`) | 버전 zip | UC Skill | `load` |
-| --- | --- | --- | --- | --- |
-| `register` 뒤 | 조직 사용자 모두 | 서비스 주체만 (`load`로 담당자·담당 팀에게) | 아직 없음 | 담당자·담당 팀만 |
-| `deploy` 뒤 | 같음 | 같음 | 처음 배포면 만들어지고(읽는 사람 없음), 늘 운영 버전 내용 | 담당자·담당 팀 |
-| `promote` 뒤 | 같음 | 같음 | 대상자에게 `READ_VOLUME` | 대상자는 운영 버전만 |
-
-- 대상 그룹은 계정 그룹이어야 합니다. 작업 공간 그룹에는 Unity Catalog 권한을 줄 수 없습니다.
-- 버전 zip이 든 볼륨에는 운영 전 버전도 있어서 대상자에게 권한을 주지 않습니다. `load`는 aops 서버가 요청한 사람의 권한으로 UC Skill을 읽어 보고, 읽을 수 있으면 운영 버전 zip만 내줍니다. 그룹으로 받은 권한도 그대로 통합니다.
-- 상위 객체의 권한은 아래로 내려옵니다. 레지스트리 스키마에는 사람에게 사용·조회 권한만 줍니다.
+- 대상 그룹은 계정 그룹이어야 합니다. 워크스페이스 그룹에는 Unity Catalog 권한을 줄 수 없습니다.
+- 버전 zip이 든 볼륨에는 운영 전 버전도 있어 소비자에게 권한을 주지 않습니다. `load`는 서버가 요청한 사람의 권한을 확인하고 운영 버전 zip만 내줍니다.
+- 보관한 에이전트는 권한 주기와 가져오기를 막습니다(권한 거두기는 됨).
 
 ## 레지스트리 테이블
 
-`[dbx] registry` 스키마의 Unity Catalog managed Delta 테이블 15개와 뷰 1개입니다. 정의는 [`bundles/registry/tables.sql`](../bundles/registry/tables.sql)에 있고, `aops admin setup`이 만듭니다. 모든 테이블·컬럼에 한글 설명이 있으며 허용 값은 CHECK 제약으로 막습니다. 쓰기는 aops 서비스 주체만 하고, 사람에게는 조회 권한만 줍니다.
+운영용 카탈로그의 레지스트리 스키마에 있는 Unity Catalog managed Delta 테이블입니다. 정의는 [`bundles/registry/tables.sql`](../bundles/registry/tables.sql)에 있고 `aops admin setup`이 만듭니다. 쓰기는 aops 서비스 주체만 합니다.
 
-| 테이블 | 내용 | 쓰는 곳 |
-| --- | --- | --- |
-| `policies` | 관리자 정책과 버전 | `aops admin setup` |
-| `review_prompts` | 배포 전 평가의 내용 검토 프롬프트(공통·스킬·코드·노코드)와 종류별 버전. 행이 없는 종류는 aops 기본(버전 0) | console 정책 → 평가 프롬프트 (관리자) |
-| `agents` | 등록된 에이전트와 SPEC 정보 (담당자·담당 팀·중요도·민감도). 다시 등록하면 새 SPEC 값으로 바뀌고, 담당자는 SPEC에 적혀 있을 때만 바뀜 | `register` (노코드는 배포 Job) |
-| `agent_versions` | 저장된 버전, 버전 zip 경로·해시·크기, 상태(`registered`·`production`·`retired`), 등록 사유(`note`) | `register`, 배포 Job |
-| `agent_version_skills` | 버전마다 들어 있는 스킬과 UC Skill 이름(첫 배포 때 만들어짐)·해시 | `register` |
-| `genie_agents` | 노코드: 개발용·운영용 Genie Agent와 에이전트 폴더, 공개 그룹, warehouse. 워크스페이스가 여럿이면 개발용·운영용이 있는 워크스페이스(`dev_workspace`·`prod_workspace`) | console 노코드 만들기, 배포 Job(운영용 space ID) |
-| `validation_runs` | 평가(Gate) 실행 (정책 버전, 단계별 결과, 실패 이유). `checks:review`에 승인자용 내용 검토 리포트(항목별 판정·근거·의견, 읽은 파일, 프롬프트 버전, 모델) | evaluate Job |
-| 볼륨 `aops_runs` | 평가 진행 문서 (실행마다 `<run_id>.json`, 단계·%·읽는 파일·최근 활동, 파일 내용 없음). 평가 Job이 처음 쓸 때 만들고 aops 서버가 읽음 | evaluate Job |
-| `eval_results` | 평가 문항별 결과 (판정·이유·정답·답). 노코드 운영 버전의 결과가 회귀 기준 | evaluate Job |
-| `release_gates` | 배포 요청과 판정 (`validating` → `pending_approval` → `approved`·`rejected`·`canceled`). 승인 대기 이유는 `decision_reason` | `deploy`, aops 서버 |
-| `approvals` | 승인·반려 이력 (추가만). 자동 승인은 `policy:auto` | aops 서버 |
-| `deployments` | 배포 결과 (`running`·`succeeded`·`failed`) | aops 서버, 배포 Job |
-| `agent_production` | 에이전트별 운영 버전과 이전 버전. 워크스페이스가 여럿이면 운영 대상이 있는 워크스페이스(`workspace`) | 배포 Job |
-| `agent_version_git` | Git 사본(선택): 버전마다 저장소·커밋·태그·상태(`synced`·`failed`·`skipped`)와 이유 | `register`, 배포 Job (정책에 `git`이 있을 때) |
-| `agent_events` | 감사 이력: `create`(노코드 만들기)·`register`·`gate_requested`(노코드는 스냅샷 해시·경로·변경 내용)·`evaluate`(0.1.0.dev15까지는 `validate`)·`gate_approved`·`gate_rejected`·`gate_canceled`·`deploy`·`rollback`·`promote`·`load`·`git` | 각 단계 |
-| `rate_cards` | 모델별 단가 (비용 계산용) | 관리자 (설계) |
-| `agent_status` (뷰) | 에이전트별 최신 버전, 운영 버전, 상태, 담당 (`aops list`가 읽음) | – |
+| 테이블 | 내용 |
+| --- | --- |
+| `policies` | 정책(이름마다)과 설정(`_settings`)의 버전 |
+| `review_prompts` | 내용 검토 프롬프트(공통·스킬·코드·노코드)와 버전 |
+| `projects` | 프로젝트: ID, 표시 이름, 폴더, 워크스페이스, 프로젝트 스키마, 지정 정책, 만든 길(`aops`·`folder`), 상태(`active`·`archived`) |
+| `agents` | 에이전트: SPEC 값, 개인용·조직용, 프로젝트, 협업자, 상태(`registered`·`production`·`archived`) |
+| `agent_versions` · `agent_version_skills` | 버전(zip 경로·해시·크기·SPEC 값·등록 사유)과 버전 안의 스킬 |
+| `genie_agents` | 노코드: 개발용·운영용 Genie, 에이전트 폴더, 소비자 그룹 |
+| `validation_runs` · `eval_results` | 평가 실행(정책 버전, 단계별 결과, 승인자용 리포트, 프롬프트 버전과 해시)과 문항별 결과 |
+| `release_gates` · `approvals` | 배포 요청·보관 요청(`action`)과 판정, 승인 이력(채운 자리 `slot`) |
+| `deployments` · `agent_production` | 배포 결과(운영·개발)와 에이전트별 운영 버전 |
+| `trace_sources` · `aops_traces` | 트레이스가 쌓이는 실험과, 수집 Job이 모은 운영 트레이스의 중앙 사본 |
+| `integrity_checks` | 무결성 점검 결과 |
+| `agent_version_git` | Git 사본(선택): 버전마다 커밋·태그 |
+| `agent_events` | 감사 이력 (추가만): 만들기, 등록, 평가, 배포 요청, 승인·반려·취소, 운영 반영, 되돌리기, 보관·보관 풀기, 협업자 변경, 담당자·승인자 변경, 프로젝트(키 `project:<ID>`), 정책 지정, 권한 주기, 가져오기, 개발 배포 |
+| `agent_status` (뷰) | 에이전트별 최신 버전·운영 버전·상태 (`aops list`) |
 
-- 여러 테이블을 함께 바꾸는 곳은 한 트랜잭션(`BEGIN ATOMIC … END`)으로 묶어, 모두 반영되거나 하나도 반영되지 않습니다. 레지스트리 테이블은 이를 위해 catalog-managed commit을 켜고 만듭니다(`delta.feature.catalogManaged`).
-  - `register`: 에이전트 행, 버전, 스킬, 감사 기록. 실패하면 먼저 올린 버전 zip도 지웁니다.
-  - 배포 Job의 운영 반영: 버전 상태(`production`·`retired`), 운영 포인터(`agent_production`), `agents.lifecycle`, 배포 결과, 감사 기록. 운영 버전이 세 곳에 있어도 서로 어긋나지 않습니다.
-  - 배포 요청의 상태 변경은 조건부 `UPDATE`(앞 상태일 때만 바꿈)로 옮기고, 두 곳이 동시에 쓰다 부딪히면 다시 읽습니다. 사람의 승인·반려 이력은 상태를 옮기기 전에 먼저 남깁니다(필요한 승인 수를 셉니다).
+- 여러 테이블을 함께 바꾸는 곳은 한 트랜잭션(`BEGIN ATOMIC … END`)으로 묶습니다. 등록이 실패하면 먼저 올린 버전 zip도 지웁니다.
+- 조직용 에이전트의 버전 zip과 UC 스킬은 레지스트리 스키마가 아니라 **프로젝트 스키마**에 있습니다. 개인용의 평가 스냅샷은 레지스트리 스키마의 에이전트 볼륨(`checks/<해시>.zip`)에 있습니다.

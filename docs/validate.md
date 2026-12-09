@@ -122,4 +122,4 @@
 
 ## 출력
 
-단계마다 `✓`(통과)·`✗`(ERROR 위반) 한 줄, 그 아래 위반·확인할 규칙을 `규칙 ID · 고치는 곳`과 함께 보여 줍니다. API(`POST /api/v1/projects/{id}/validations`)는 단계마다 `rules: [{id, level, passed, message, fix}]`를 돌려줍니다.
+단계마다 `✓`(통과)·`✗`(ERROR 위반) 한 줄, 그 아래 위반·확인할 규칙을 `규칙 ID · 고치는 곳`과 함께 보여 줍니다. API(`POST /api/v1/agents/{id}/validations`)는 단계마다 `rules: [{id, level, passed, message, fix}]`를 돌려줍니다.

@@ -1,57 +1,40 @@
 # aops
 
-Databricks 위에서 AI 에이전트를 개발부터 운영까지 관리하는 오픈소스 도구입니다. Claude Code·Codex 같은 하네스로 에이전트를 만들고, Databricks 기능으로 기록·검증·배포·운영합니다.
+Databricks 위에서 AI 에이전트를 만들고, 평가하고, 승인받아 운영에 내보내고, 지켜보는 오픈소스 도구입니다. 에이전트를 만드는 사람은 Claude Code·Codex 같은 하네스나 Databricks 작업 공간(Genie Code, Genie)을 그대로 쓰고, aops는 버전·평가·승인·운영 반영·기록을 Databricks 기능으로 맡습니다.
 
 ![aops 아키텍처](docs/architecture.png)
 
-## 주요 기능
+## 한눈에 보기
 
-목표로 하는 기능입니다. 지금 동작하는 범위는 [지금 되는 것](#지금-되는-것)을 보세요.
+- **에이전트 세 종류:** 스킬 기반(누구나), 코드 기반(AI 개발자, Agent Bricks), 노코드(데이터 실무자, Genie Agent)를 같은 레지스트리·평가·승인·운영 반영으로 관리합니다.
+- **개인용과 조직용:** 개인용은 내 폴더에서 혼자 개발하고 시험만 합니다. 조직용은 프로젝트에 속하고, 참여자가 함께 고치고, 등록해서 운영에 내보냅니다.
+- **프로젝트:** 조직용 에이전트를 묶는 단위입니다. Projects 루트 아래의 폴더 하나와 프로젝트 스키마 하나입니다. aops 화면에서 만들거나, 조직이 루트 아래에 폴더를 직접 만들어도 됩니다.
+- **프로젝트마다 정책:** 승인 규칙, 직무 분리, SPEC.md에서 꼭 채울 항목, 내용 검토에 더할 항목, 코드 기반이 쓸 수 있는 도구·모델을 정책으로 정하고, 관리자가 프로젝트마다 하나를 지정합니다.
+- **평가 뒤 승인, 승인 뒤 운영:** 배포를 요청하면 평가 Job이 형식 검사 → 내용 검토(승인자용 리포트) → 품질 평가를 돌리고, 정책대로 승인을 받은 버전만 aops 서비스 주체가 운영에 내보냅니다.
+- **워크스페이스 역할:** aops 서버가 있는 관리 워크스페이스, 사람이 만드는 개발 워크스페이스, 운영 자원이 있는 운영 워크스페이스를 나눌 수 있습니다. 기본은 워크스페이스 하나입니다.
+- **트레이스와 운영 현황:** 모든 트레이스에 같은 `aops.*` 키를 붙이고, 수집 Job이 운영 트레이스를 중앙 테이블(`aops_traces`)로 모읍니다. 무결성 점검 Job이 운영 자원이 승인된 버전 그대로인지 매일 봅니다.
 
-- **에이전트 3종을 하나로:** 스킬 기반(누구나), 코드 기반(AI 개발자), 노코드(데이터 실무자, Genie Agent)를 같은 레지스트리·평가(Gate)·배포·운영으로 관리합니다. 코드·노코드는 dbx 에디션부터 씁니다.
-- **세션 이어가기:** 하네스를 바꿔도 대화와 메모리가 이어집니다.
-- **구성별 비교:** 같은 질문을 하네스·모델·가드레일 구성별로 돌려 나란히 비교합니다.
-- **평가·가드레일 시험:** MLflow로 채점하고, 레드팀 사례로 가드레일을 시험합니다.
-- **평가 후 배포:** 만드는 중에는 셀프 체크(`aops validate`)로 템플릿 구성을 언제든 보고, 배포 요청 때 평가 Gate(`aops evaluate`: 형식 → 내용 검토 리포트 → 품질)를 거쳐 지정 승인자가 리포트를 보고 승인한 버전만 배포합니다.
-- **찾기·가져오기:** 등록된 에이전트를 목록에서 찾고, 권한을 받은 사람은 가져와 씁니다.
-- **운영 모니터링:** 사용량·비용과 실행 중인 에이전트를 한 화면에서 봅니다.
-- **console 화면:** aops 서버 주소를 브라우저로 열면 만들기·셀프 체크·등록·평가·배포·승인·권한·정책을 화면에서 합니다 ([console](docs/console.md)). 평가 중에는 단계·%·읽는 파일·무엇을 검사하는지를 실시간으로 봅니다. 오른쪽 위 [도움말]의 투어가 실제 화면을 짚어 가며 어떤 에이전트를 언제 쓰는지, 버튼이 무엇을 하는지 알려 줍니다.
-- **앱 밖 서버:** aops 서버를 Databricks App 대신 컨테이너·PC에 띄우고, 사람은 Databricks OAuth로 로그인합니다 ([앱 밖에 띄우기](docs/container.md)).
-- **여러 워크스페이스:** 서버는 관리용 워크스페이스에 두고, 사람은 개인·프로젝트 워크스페이스에서 개발하고, 운영용 Genie·운영 앱은 정책이 정한 운영 워크스페이스에 만듭니다. 기본은 워크스페이스 하나입니다 ([여러 워크스페이스](docs/workspaces.md), 실제 여러 워크스페이스에서는 시험 전).
-- **Custom Front:** 조직의 웹·서비스가 aops 서버 API에 연결해 dbx 기능을 그대로 씁니다 (custom 에디션).
+## 에디션
 
-## 지금 되는 것
+| 에디션 | 쓰는 곳 | 하는 일 |
+| --- | --- | --- |
+| `local` | 내 PC만 | 스킬 기반을 만들고 하네스로 돌려 봄. 기록은 MLflow 오픈소스 |
+| `dbx` | Databricks | 세 종류 모두. 레지스트리, 평가·승인·운영 반영, 프로젝트, 트레이스 수집 |
+| `omni` | Databricks + Git | `dbx`에 더해 Git 브랜치·PR로 함께 고치고, 합친 커밋을 등록 |
 
-세 종류 모두 dbx 에디션에서 `init` → `validate`(셀프 체크) → `register` → `evaluate`(Gate) → `deploy` → `promote` → `load`가 같은 이름으로 동작합니다.
+## 흐름
 
-- **스킬 기반:** 평가는 평가셋(`evals/questions.yaml`)을 에이전트의 지시·스킬을 받은 모델이 답하고 판정 모델이 채점합니다. 운영은 UC Skill입니다.
-- **코드 기반(Agent Bricks):** 운영 앱은 aops 서버가 서비스 주체로 `agentbricks deploy`합니다. 권한은 앱 `CAN_USE`입니다. 평가셋 실행은 다음 단계라 지금은 형식·프로젝트·비밀값만 봅니다.
-- **노코드(Genie Agent):** 에이전트 폴더·SPEC.md·개발용 Genie를 만들고, 평가는 Genie 벤치마크 정확도와 회귀입니다. 운영용 Genie에 반영될 때 버전이 생기므로 `register`는 따로 없습니다. 권한은 `CAN RUN`입니다.
-
-아래 표는 스킬 기반 기준입니다.
-
-| 단계 | 명령 | 도는 곳 | 쓰는 Databricks 기능 |
+| 단계 | 하는 일 | 누가 | 명령 · 화면 |
 | --- | --- | --- | --- |
-| 만들기 | `aops init my-agent --edition dbx` | 내 PC | 없음 (스킬 템플릿, `SPEC.md`, `aops.toml`) |
-| 실행 | `aops run "<질문>"` | 내 PC (Claude Code·Codex) | MLflow trace (도구·스킬, 토큰·비용) |
-| 하네스 바꾸기 | `aops session switch --harness codex` | 내 PC | 없음 (앞 대화를 넘겨 이어 감) |
-| 등록 | `aops register` | aops 서버 | UC Volume(버전 zip), 레지스트리 Delta 테이블 |
-| 셀프 체크 | `aops validate` | 내 PC (서버 없이) | 없음 (템플릿 구성 체크리스트, 기록 안 함) |
-| 평가·승인·배포 | `aops deploy` (평가만: `aops evaluate`, 취소: `aops deploy --cancel`) | aops 서버 | Lakeflow Jobs (서버리스, 서비스 주체), 모델 서빙(내용 검토·평가 답변·판정), UC Skill (첫 배포 때 생성) |
-| 승인 (승인자) | `aops gates [<gate>]`(리포트) · `aops approve <gate>` · `aops reject <gate> --reason <이유>` | aops 서버 | 레지스트리 (`approvals`, 감사 이력) |
-| 목록 | `aops list` | aops 서버 | 레지스트리 |
-| 권한 | `aops promote my-agent --to group:<계정 그룹>` | aops 서버 | UC Skill 권한 (`READ_VOLUME`) |
-| 가져오기 | `aops load my-agent` | aops 서버 → 내 PC | 요청한 사람의 권한 확인, 해시 확인 |
-| 되돌리기 | `aops deploy --version <이전 버전>` | aops 서버 | 같음 |
-| 준비 (관리자) | `aops admin setup --profile <프로필> --registry <catalog>.<schema> --warehouse <ID>` | 관리자 PC | Databricks App(aops 서버), Jobs, 레지스트리 |
+| 만들기 | 개인용·조직용을 고르고, 종류를 고르고, SPEC 항목을 채움 | 만드는 사람 | console [새 에이전트] · `aops init` |
+| 개발 | 폴더를 고치고 셀프 체크. 코드 기반은 개발 앱으로 시험 | 참여자 · 협업자 | 편집기 + Genie Code · `aops validate` · [개발 배포] |
+| 등록 (조직용) | 지금 내용을 바뀌지 않는 버전으로 저장 | 협업자 | console [등록] · `aops register` |
+| 배포 요청 | 평가 → 정책대로 승인 → 운영 반영 | 협업자 → 승인자 → aops 서비스 주체 | console [배포 요청] · `aops deploy` |
+| 권한 주기 | 소비자에게 운영 에이전트 권한 | 담당자 | console [권한] · `aops promote` |
+| 되돌리기 | 이전 운영 버전으로 배포 요청 | 협업자 | `aops deploy --version <이전 버전>` |
+| 보관 | 운영을 내리고 새 등록·배포 요청을 막음 (지우지 않음) | 협업자 → 승인자 | console [보관 요청] · `aops archive` |
 
-- `aops run`은 내 PC에 설치된 `claude`·`codex` CLI를 SDK로 띄웁니다. 모델 호출은 하네스 설정을 따릅니다. Claude는 기본으로 프로젝트 설정만 읽습니다(개인 MCP·hook은 `[agent] user_settings = true`로 켬).
-- 등록부터는 aops 서버가 서비스 주체로 레지스트리·Job·UC Skill을 씁니다. 사람은 요청만 합니다.
-- 배포 요청은 평가(Gate: 형식 검사 → 내용 검토 → 평가셋 채점)를 거칩니다. 형식 검사 ERROR(예: `init` 템플릿 그대로인 `my-skill`·템플릿 설명)는 반려하고, 내용 검토 부적합·평가셋 기준 미달은 반려하지 않고 승인자가 리포트를 보고 판단합니다(자동 승인 안 함). 평가 중에는 `aops evaluate`가 진행 줄을, console이 진행 화면을 보여 줍니다.
-- 승인 방식은 관리자 정책을 따릅니다: `auto`(자동), `optional`(SPEC 중요도 `low`·민감도 `public`·`internal`이면 자동), `required`(늘 승인자). 승인자는 console 화면의 배포 요청함이나 `aops gates`·`aops approve`로 결재하고, 요청자 본인은 승인할 수 없습니다.
-- aops 서버 API 중 지금 처리되는 경로는 [API](docs/api.md)의 "지금 상태"에 있습니다. 나머지는 형식만 있고 `501`을 돌려줍니다.
-
-### 한 바퀴 돌려 보기
+## 시작하기
 
 **설치** (Python 3.11 이상, [uv](https://docs.astral.sh/uv/)). 하네스 `claude`(Claude Code)·`codex`(Codex)는 따로 설치해 로그인해 둡니다.
 
@@ -59,36 +42,31 @@ Databricks 위에서 AI 에이전트를 개발부터 운영까지 관리하는 �
 uv tool install "aops-cli[claude,codex,dbx] @ git+https://github.com/jeeHwon/agentops.git"
 ```
 
-**관리자 (조직에 한 번)**: 저장소를 받은 폴더에서 실행합니다. 처음에는 미리보기만 하고, `--apply`로 실행합니다.
+**관리자 (조직에 한 번)**: 저장소를 받은 폴더에서 실행합니다. `--apply` 없이 돌리면 미리 보기만 합니다.
 
 ```bash
 git clone https://github.com/jeeHwon/agentops.git && cd agentops
-uv run --extra dbx aops admin setup --profile <프로필> --registry <catalog>.<schema> --warehouse <SQL warehouse ID> \
-  --approval-mode auto          # 승인자를 둘 때: --approval-mode required|optional --approver-group <계정 그룹>
-uv run --extra dbx aops admin setup ... --apply
+uv run --extra dbx aops admin setup --profile <프로필> --registry <catalog>.<schema> --warehouse <SQL warehouse ID> --apply
 ```
 
-aops 서버 주소(`https://<app>.databricksapps.com`)를 사용자에게 알려 줍니다.
+aops 서버(Databricks App)와 레지스트리 테이블, 평가·배포 Job, Projects 루트(`/Workspace/aops/projects`)가 준비됩니다. 정책(승인 규칙 등)은 console의 [관리 → 정책]에서 고칩니다. 서버 주소(`https://<app>.databricksapps.com`)를 사용자에게 알려 줍니다.
 
-**사용자**
+**조직용 스킬 기반 에이전트 한 바퀴**
 
 ```bash
 export AOPS_PROFILE=<프로필> AOPS_SERVER=https://<aops 서버 주소>
-aops init my-agent --edition dbx && cd my-agent
-# SPEC.md의 description, agent/instructions.md, agent/skills/my-skill/ (폴더 이름·SKILL.md)을 내 것으로 고친다
-# evals/questions.yaml에 질문과 정답(expected)을 적는다 (배포 전 평가가 이것으로 채점)
+aops project create proj-hr-team1-0001 --name "인사팀 에이전트"   # 또는 console [프로젝트]
+aops init price-helper --edition dbx --scope team --project proj-hr-team1-0001 && cd price-helper
+# SPEC.md(description 등), agent/instructions.md, agent/skills/ 를 내 것으로 고치고
+# evals/questions.yaml에 질문과 정답(expected)을 적는다
 aops validate                        # 셀프 체크 (서버 없이, 기록 안 함)
-aops run "<질문>"
-aops session switch --harness codex && aops run "<이어지는 질문>"
-aops session show                    # 구간별 하네스, 인계, 쓴 스킬, MLflow trace
-aops register                        # 1.0.0. 다음부터 --bump fix|minor|major
-aops evaluate                        # (선택) 배포 전 평가만 먼저. 통과하면 deploy가 이 결과를 씀
-aops deploy                          # 평가(Gate) → 승인 → 운영 반영 (약 2~3분). 승인자가 필요하면 gate ID를 보여 주고 끝남
-aops list
-aops promote my-agent --to group:<계정 그룹>
+aops run "<질문>"                    # 내 PC의 하네스로 실행, 트레이스는 MLflow에
+aops register                        # 바뀐 파일을 보여 주고 물은 뒤 1.0.0으로 저장
+aops deploy                          # 평가 → 승인 → 운영 반영 (UC 스킬)
+aops promote price-helper --to group:<계정 그룹>
 ```
 
-**승인자** (정책이 `required`·`optional`일 때)
+**승인자**
 
 ```bash
 aops gates                           # 내가 승인할 차례인 요청
@@ -98,37 +76,30 @@ aops approve <gate_id>               # 또는 aops reject <gate_id> --reason <�
 **받는 사람** (`promote`로 권한을 받은 뒤)
 
 ```bash
-aops load my-agent && cd my-agent && aops run "<질문>"
+aops load price-helper && cd price-helper && aops run "<질문>"
 ```
 
-## 전체 명령어 (설계)
+코드 기반과 노코드는 console에서 만드는 것이 가장 쉽습니다. 코드 기반은 워크스페이스 폴더에서 Genie Code로 고치고 [개발 배포]로 개발 앱을 띄워 시험합니다. 노코드는 에이전트 폴더 안의 개발용 Genie를 고치고, 등록하면 지금 정의가 버전이 됩니다.
 
-아래는 설계한 전체 명령입니다. `dev`, `run <질문 파일>`, `monitor`는 아직 없습니다. 명령마다 지금 동작하는 범위는 [명령어](docs/commands.md)에 표시했습니다.
+## 지금 상태
 
-```bash
-aops init my-agent         # 새 에이전트
-aops dev                   # 개발 화면
-aops run questions.yaml    # 구성별 비교 실행
-aops validate              # 셀프 체크 (형식, 언제든, 기록 안 함)
-aops register              # 버전 저장
-aops evaluate              # 배포 전 평가 Gate (형식 + 품질, 기록)
-aops deploy                # 배포 요청 → 승인 → 운영 반영
-aops promote --to <대상>   # 대상자 권한 부여
-aops list · aops load      # 찾기·가져오기
-aops monitor               # 운영 현황
-aops serve                 # aops API 서버 (custom)
-```
+- 위 흐름은 세 종류 모두 코드로 들어가 있고 테스트가 통과합니다. 여러 워크스페이스, 개발 앱, 트레이스 수집, 무결성 점검, 사용량 대시보드는 실제 워크스페이스에서 아직 시험하지 않았습니다.
+- `omni` 에디션의 Git 브랜치·PR 흐름은 다음 단계입니다. 지금 Git은 `dbx`의 선택 사본(버전마다 커밋·태그)만 있습니다.
+- 코드 기반의 품질 평가(평가셋 실행)는 다음 단계입니다. 지금은 형식·도구·모델·비밀값과 내용 검토를 봅니다.
+- 미등록 에이전트 찾기, 알림, 예산·가드레일 집계는 다음 단계입니다.
+- API 중 처리되는 경로와 형식만 있는 경로는 [API](docs/api.md)에 있습니다.
 
 ## 문서
 
-- [개요](docs/overview.md): 에이전트 3종, 단계별 Databricks 기능, 원칙, 에디션
-- [명령어](docs/commands.md): 전체 명령과 옵션, 지금 동작하는 범위
+- [개요](docs/overview.md): 개념(에디션, 워크스페이스 역할, 프로젝트, 개인용·조직용, 정책)과 단계별 Databricks 기능
+- [명령어](docs/commands.md): 전체 명령과 옵션
 - [console 화면](docs/console.md): 화면별로 하는 일과 대응하는 명령
-- [프로젝트 폴더](docs/project.md): 폴더 구조와 `aops.toml`
-- [레지스트리·승인](docs/registry.md): 관리자 정책, aops 서버, 권한, 테이블
-- [API](docs/api.md): `aops serve`의 HTTP API와 명령 대응표
-- [앱 밖에 띄우기](docs/container.md): 컨테이너·PC의 aops 서버, Databricks OAuth 로그인, 서비스 주체
-- [여러 워크스페이스](docs/workspaces.md): 서버·개발·운영 워크스페이스를 나눌 때의 설정, 신원, 권한
+- [에이전트 폴더](docs/project.md): 폴더 구조, `SPEC.md`, `aops.toml`
+- [레지스트리·정책·승인](docs/registry.md): 정책과 설정, 승인 규칙, 권한, 테이블
+- [셀프 체크 규칙](docs/validate.md): 규칙과 수준
+- [API](docs/api.md): HTTP API와 명령 대응표
+- [여러 워크스페이스](docs/workspaces.md): 관리·개발·운영 워크스페이스를 나눌 때
+- [앱 밖에 띄우기](docs/container.md): 컨테이너·PC의 aops 서버와 Databricks OAuth 로그인
 
 ## 라이선스
 
