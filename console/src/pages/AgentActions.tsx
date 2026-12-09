@@ -1,0 +1,298 @@
+import {
+  Alert,
+  Input,
+  Modal,
+  Progress,
+  SimpleSelect,
+  SimpleSelectOption,
+  Switch,
+  Typography,
+  useSnackBar,
+} from '@databricks/design-system';
+import { useEffect, useState } from 'react';
+
+import { api, get, post, type AgentDetail, type AgentWorkspace, type Version } from '../api';
+import { RUN_STATUS } from '../format';
+import { go } from '../router';
+import { enc, SimpleTable, StatusTag } from '../ui';
+
+// The dialogs of an agent's 작업 menu. Each is a route (#/agents/<id>/<action>) so it can be linked and closed with Back.
+
+interface Props {
+  agent: AgentDetail;
+  versions: Version[];
+  folder: AgentWorkspace | null;
+  onDone: () => void;
+}
+
+const close = (id: string) => go(`#/agents/${enc(id)}`);
+
+interface Rule {
+  id: string;
+  level: string;
+  passed: boolean;
+  message: string;
+  fix?: string | null;
+}
+
+function SelfCheck({ agent, versions, folder }: Props) {
+  const [result, setResult] = useState<{ status: string; source: string; steps: { name: string; rules: Rule[] }[] } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const form = new FormData();
+    if (agent.build_type !== 'no_code') {
+      if (folder?.workspace_path) form.append('workspace_path', folder.workspace_path);
+      else if (versions[0]) form.append('version', versions[0].version);
+    }
+    api<typeof result>('POST', `/agents/${enc(agent.agent_id)}/validations`, form).then(setResult).catch((e: Error) => setError(e.message));
+  }, [agent, versions, folder]);
+  const problems = (result?.steps || []).flatMap((s) => s.rules.filter((r) => !r.passed));
+  return (
+    <Modal componentId="aops.action.check" title="셀프 체크" visible onCancel={() => close(agent.agent_id)} footer={null} size="wide">
+      {error && <Alert componentId="aops.action.check.error" type="error" closable={false} message="점검하지 못했습니다" description={error} />}
+      {!result && !error && <Progress.Root value={null as unknown as number}><Progress.Indicator /></Progress.Root>}
+      {result && (
+        <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-3)' }}>
+          <Alert
+            componentId="aops.action.check.result"
+            type={result.status === 'passed' ? (problems.length ? 'warning' : 'success') : 'error'}
+            closable={false}
+            message={result.status === 'passed' ? (problems.length ? '통과 (확인할 것 있음)' : '통과') : '고칠 곳이 있습니다'}
+            description={`${result.source} · 기록하지 않습니다`}
+          />
+          {problems.length > 0 && (
+            <SimpleTable
+              id="aops.action.check.rules"
+              heads={['수준', '내용', '고치는 곳']}
+              widths={[80, undefined, 240]}
+              multiline
+              empty=""
+              rows={problems.map((r) => [
+                r.level === 'ERROR' ? '오류' : '경고',
+                r.message,
+                <Typography.Text color="secondary">{r.fix || ''}</Typography.Text>,
+              ])}
+            />
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+interface ProgressDoc {
+  status: string;
+  run_status?: string | null;
+  percent: number;
+  message: string;
+}
+
+function Evaluate({ agent, versions, folder }: Props) {
+  const [run, setRun] = useState<string | null>(null);
+  const [progress, setProgress] = useState<ProgressDoc | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const personal = agent.scope === 'personal';
+  useEffect(() => {
+    const body = personal ? { workspace_path: folder?.workspace_path ?? null } : { version: agent.build_type === 'no_code' ? null : versions[0]?.version ?? null };
+    post<{ validation_run_id: string }>(`/agents/${enc(agent.agent_id)}/evaluations`, body)
+      .then((r) => setRun(r.validation_run_id))
+      .catch((e: Error) => setError(e.message));
+  }, [agent, versions, folder, personal]);
+  useEffect(() => {
+    if (!run) return;
+    const t = setInterval(async () => {
+      const p = await get<ProgressDoc>(`/evaluations/${enc(run)}/progress`).catch(() => null);
+      if (p) setProgress(p);
+      if (p?.status === 'done') clearInterval(t);
+    }, 2000);
+    return () => clearInterval(t);
+  }, [run]);
+  const done = progress?.status === 'done';
+  return (
+    <Modal componentId="aops.action.evaluate" title="평가" visible onCancel={() => close(agent.agent_id)} footer={null} size="wide">
+      {error && <Alert componentId="aops.action.evaluate.error" type="error" closable={false} message="평가를 시작하지 못했습니다" description={error} />}
+      {!error && (
+        <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-3)' }}>
+          <Progress.Root value={progress?.percent ?? 0}>
+            <Progress.Indicator />
+          </Progress.Root>
+          <Typography.Text>{progress?.message || '평가 Job을 준비하는 중'}</Typography.Text>
+          {done && progress?.run_status && (
+            <div css={{ display: 'flex', gap: 'var(--db-space-2)', alignItems: 'center' }}>
+              <StatusTag id="aops.action.evaluate.status" map={RUN_STATUS} value={progress.run_status} />
+              <Typography.Link componentId="aops.action.evaluate.open" onClick={() => go(`#/agents/${enc(agent.agent_id)}`)}>
+                평가 탭에서 보기
+              </Typography.Link>
+            </div>
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+function Deploy({ agent, versions }: Props) {
+  const noCode = agent.build_type === 'no_code';
+  const [version, setVersion] = useState(noCode ? '' : versions[0]?.version || '');
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const rollback = !!agent.production_version && !!version && version !== agent.production_version && versions.findIndex((v) => v.version === version) > versions.findIndex((v) => v.version === agent.production_version);
+  const send = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const g = await post<{ gate_id: string }>(`/agents/${enc(agent.agent_id)}/deploy-requests`, { version: version || null, reason: reason || null });
+      go(`#/gates/${enc(g.gate_id)}`);
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      componentId="aops.action.deploy"
+      title={rollback ? '되돌리기 요청' : '배포 요청'}
+      visible
+      okText="요청"
+      cancelText="취소"
+      confirmLoading={busy}
+      okButtonProps={{ disabled: !noCode && !version }}
+      onOk={send}
+      onCancel={() => close(agent.agent_id)}
+    >
+      <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-3)' }}>
+        <SimpleSelect componentId="aops.action.deploy.version" id="aops-deploy-version" label="버전" value={version} onChange={(e) => setVersion(e.target.value)} placeholder={noCode ? '지금 정의 (먼저 등록)' : '버전'}>
+          {versions.map((v) => (
+            <SimpleSelectOption key={v.version} value={v.version}>
+              {v.version}
+              {v.version === agent.production_version ? ' (운영 중)' : ''}
+            </SimpleSelectOption>
+          ))}
+        </SimpleSelect>
+        <Input componentId="aops.action.deploy.reason" placeholder="사유 (선택)" value={reason} onChange={(e) => setReason(e.target.value)} />
+        <Typography.Text color="secondary">평가를 거쳐 정책대로 승인되면 운영에 반영됩니다.</Typography.Text>
+        {error && <Alert componentId="aops.action.deploy.error" type="error" closable={false} message="요청하지 못했습니다" description={error} />}
+      </div>
+    </Modal>
+  );
+}
+
+function Promote({ agent, onDone }: Props) {
+  const [who, setWho] = useState('');
+  const [revoke, setRevoke] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { addSnack } = useSnackBar();
+  const principals = who.split(',').map((x) => x.trim()).filter(Boolean);
+  const send = async () => {
+    setBusy(true);
+    try {
+      await post(`/agents/${enc(agent.agent_id)}/promote`, { principals, revoke });
+      addSnack({ componentId: 'aops.action.promote.done', content: revoke ? '권한을 거뒀습니다' : '권한을 줬습니다' });
+      onDone();
+      close(agent.agent_id);
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal componentId="aops.action.promote" title="권한" visible okText={revoke ? '거두기' : '주기'} cancelText="취소" confirmLoading={busy} okButtonProps={{ disabled: !principals.length }} onOk={send} onCancel={() => close(agent.agent_id)}>
+      <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-3)' }}>
+        <Input componentId="aops.action.promote.who" placeholder="group:<계정 그룹> 또는 user:<이메일>, 쉼표로" value={who} onChange={(e) => setWho(e.target.value)} />
+        <Switch componentId="aops.action.promote.revoke" checked={revoke} onChange={setRevoke} label="권한 거두기" />
+        {error && <Alert componentId="aops.action.promote.error" type="error" closable={false} message="바꾸지 못했습니다" description={error} />}
+      </div>
+    </Modal>
+  );
+}
+
+function Archive({ agent, onDone }: Props) {
+  const archived = agent.lifecycle === 'archived';
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { addSnack } = useSnackBar();
+  const send = async () => {
+    setBusy(true);
+    try {
+      if (archived) {
+        await post(`/agents/${enc(agent.agent_id)}/unarchive`);
+        addSnack({ componentId: 'aops.action.archive.done', content: '보관을 풀었습니다' });
+        onDone();
+        close(agent.agent_id);
+        return;
+      }
+      const r = await post<{ status: string; gate?: { gate_id: string } | null }>(`/agents/${enc(agent.agent_id)}/archive-requests`, { reason: reason || null });
+      if (r.gate) go(`#/gates/${enc(r.gate.gate_id)}`);
+      else {
+        addSnack({ componentId: 'aops.action.archive.done', content: '보관했습니다' });
+        onDone();
+        close(agent.agent_id);
+      }
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal componentId="aops.action.archive" title={archived ? '보관 풀기' : '보관'} visible okText={archived ? '보관 풀기' : '보관'} cancelText="취소" confirmLoading={busy} onOk={send} onCancel={() => close(agent.agent_id)}>
+      <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-3)' }}>
+        <Typography.Paragraph>
+          {archived
+            ? '같은 에이전트로 이어 씁니다. 운영은 다시 배포를 요청할 때까지 내려간 채입니다.'
+            : agent.production_version
+              ? '운영 중이라 정책대로 승인을 받은 뒤 운영을 내립니다. 아무것도 지우지 않습니다.'
+              : '운영 버전이 없어 바로 보관합니다. 아무것도 지우지 않습니다.'}
+        </Typography.Paragraph>
+        {!archived && <Input componentId="aops.action.archive.reason" placeholder="사유 (선택)" value={reason} onChange={(e) => setReason(e.target.value)} />}
+        {error && <Alert componentId="aops.action.archive.error" type="error" closable={false} message="하지 못했습니다" description={error} />}
+      </div>
+    </Modal>
+  );
+}
+
+function DevDeploy({ agent, onDone }: Props) {
+  const [result, setResult] = useState<{ status: string; app_name: string; app_url?: string | null; steps?: string[]; note?: string | null } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    setBusy(true);
+    try {
+      setResult(await post(`/agents/${enc(agent.agent_id)}/dev-deployments`, { workspace_path: null }));
+      onDone();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      componentId="aops.action.dev"
+      title="개발 배포"
+      visible
+      okText={result ? '닫기' : '배포'}
+      cancelText="취소"
+      confirmLoading={busy}
+      onOk={result ? () => close(agent.agent_id) : send}
+      onCancel={() => close(agent.agent_id)}
+    >
+      <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-3)' }}>
+        {!result && <Typography.Paragraph>내 권한으로 개발 앱을 띄웁니다. 승인이 필요 없고 운영과 상관없습니다.</Typography.Paragraph>}
+        {result?.status === 'running' && <Alert componentId="aops.action.dev.running" type="info" closable={false} message={`${result.app_name}을 켜고 올리는 중입니다`} description="몇 분 걸립니다. 배포 탭에서 결과를 봅니다." />}
+        {result?.status === 'manual' && (
+          <Alert componentId="aops.action.dev.manual" type="info" closable={false} message="그 워크스페이스에서 직접 만듭니다" description={[result.note, ...(result.steps || [])].filter(Boolean).join('\n')} />
+        )}
+        {error && <Alert componentId="aops.action.dev.error" type="error" closable={false} message="배포하지 못했습니다" description={error} />}
+      </div>
+    </Modal>
+  );
+}
+
+export function AgentAction({ action, ...props }: Props & { action: string }): JSX.Element | null {
+  const dialogs: Record<string, (p: Props) => JSX.Element> = { check: SelfCheck, evaluate: Evaluate, deploy: Deploy, promote: Promote, archive: Archive, dev: DevDeploy };
+  const Dialog = dialogs[action];
+  return Dialog ? <Dialog {...props} /> : null;
+}

@@ -13,6 +13,8 @@ import { useEffect, useState } from 'react';
 import { get, type Me } from './api';
 import { AgentDetailPage } from './pages/AgentDetail';
 import { AgentsPage } from './pages/Agents';
+import { GateDetailPage } from './pages/GateDetail';
+import { GatesPage } from './pages/Gates';
 import { Placeholder } from './pages/Placeholder';
 import { PageTemplateMain } from './page-templates/PageTemplateMain';
 import { WorkspaceShell, type WorkspaceShellNavigationItem } from './page-templates/workspace-shell';
@@ -66,8 +68,12 @@ export function App(): JSX.Element {
       <PageTemplateMain>
         {section === 'agents' && !route.parts[1] ? (
           <AgentsPage />
-        ) : section === 'agents' && route.parts[1] && !route.parts[2] ? (
-          <AgentDetailPage id={route.parts[1]} me={me} />
+        ) : section === 'agents' && route.parts[1] ? (
+          <AgentDetailPage id={route.parts[1]} me={me} action={route.parts[2]} />
+        ) : section === 'gates' && route.parts[1] ? (
+          <GateDetailPage id={route.parts[1]} me={me} />
+        ) : section === 'gates' ? (
+          <GatesPage view={route.params.get('tab')} />
         ) : (
           <Placeholder route={route} />
         )}

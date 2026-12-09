@@ -4,14 +4,10 @@ import {
   Button,
   ChevronDownIcon,
   DropdownMenu,
-  Empty,
   Header,
   KeyValueList,
   KeyValueListItem,
   Table,
-  TableCell,
-  TableHeader,
-  TableRow,
   TableSkeleton,
   Tabs,
   Tag,
@@ -36,39 +32,10 @@ import {
 import { EVENT, GATE_STATUS, KIND, LEVEL, RUN_STATUS, VERSION_STATUS, when } from '../format';
 import { useLoad } from '../load';
 import { go } from '../router';
+import { SimpleTable, StatusTag } from '../ui';
+import { AgentAction } from './AgentActions';
 
 const enc = encodeURIComponent;
-
-function StatusTag({ map, value, id }: { map: Record<string, [string, Parameters<typeof Tag>[0]['color']]>; value: string; id: string }) {
-  const [label, color] = map[value] || [value, 'default'];
-  return (
-    <Tag componentId={id} color={color}>
-      {label}
-    </Tag>
-  );
-}
-
-function SimpleTable({ id, heads, rows, empty }: { id: string; heads: string[]; rows: ReactNode[][]; empty: string }) {
-  if (!rows.length) return <Empty description={empty} />;
-  return (
-    <Table>
-      <TableRow isHeader>
-        {heads.map((h) => (
-          <TableHeader key={h} componentId={`${id}.col`}>
-            {h}
-          </TableHeader>
-        ))}
-      </TableRow>
-      {rows.map((cells, i) => (
-        <TableRow key={i}>
-          {cells.map((c, j) => (
-            <TableCell key={j}>{c}</TableCell>
-          ))}
-        </TableRow>
-      ))}
-    </Table>
-  );
-}
 
 function TabBody<T>({ load, render }: { load: { data: T | null; error: string | null; loading: boolean }; render: (data: T) => ReactNode }) {
   if (load.error) return <Alert componentId="aops.agent.tab.error" type="error" message="불러오지 못했습니다" description={load.error} closable={false} />;
@@ -76,7 +43,7 @@ function TabBody<T>({ load, render }: { load: { data: T | null; error: string | 
   return <>{render(load.data)}</>;
 }
 
-export function AgentDetailPage({ id, me }: { id: string; me: Me | null }): JSX.Element {
+export function AgentDetailPage({ id, me, action }: { id: string; me: Me | null; action?: string }): JSX.Element {
   const agent = useLoad(() => get<AgentDetail>(`/agents/${enc(id)}`), [id]);
   const versions = useLoad(() => get<Page<Version>>(`/agents/${enc(id)}/versions`), [id]);
   const gates = useLoad(() => get<Page<Gate>>(`/release-gates?agent_id=${enc(id)}`), [id]);
@@ -324,5 +291,19 @@ export function AgentDetailPage({ id, me }: { id: string; me: Me | null }): JSX.
     </KeyValueList>
   );
 
-  return <DetailsPageContent pageHeader={header} sections={sections} metadata={metadata} />;
+  const reloadAll = () => {
+    agent.reload();
+    versions.reload();
+    gates.reload();
+    deploys.reload();
+    events.reload();
+  };
+  return (
+    <>
+      <DetailsPageContent pageHeader={header} sections={sections} metadata={metadata} />
+      {action && a && versions.data && (
+        <AgentAction action={action} agent={a} versions={versions.data.items} folder={folder.data} onDone={reloadAll} />
+      )}
+    </>
+  );
 }

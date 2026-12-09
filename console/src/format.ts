@@ -26,7 +26,7 @@ export const VERSION_STATUS: Record<string, [string, TagColors]> = {
 
 export const GATE_STATUS: Record<string, [string, TagColors]> = {
   validating: ['평가 중', 'indigo'], pending_approval: ['승인 대기', 'lemon'], approved: ['승인됨', 'lime'], rejected: ['반려', 'coral'],
-  canceled: ['취소', 'charcoal'],
+  canceled: ['취소', 'charcoal'], deploying: ['배포 중', 'indigo'],
 };
 
 export const RUN_STATUS: Record<string, [string, TagColors]> = {
