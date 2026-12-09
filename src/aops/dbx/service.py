@@ -32,7 +32,8 @@ from .progress import Progress
 from .git import GitHub, GitSettings, commit_message, proxy_transport
 from .browse import BrowseMixin
 from .clients import WorkspacesMixin
-from .devapp import DevAppMixin
+from .devapp import DevAppMixin, trace_keys
+from .traces import TracesMixin
 from .projects import ProjectsMixin
 from .nocode import NoCodeMixin
 from .userspace import UserSpaceMixin
@@ -109,7 +110,7 @@ class Config:
         return self.registry.split(".")[1]
 
 
-class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, BrowseMixin, WorkspacesMixin):
+class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMixin, BrowseMixin, WorkspacesMixin):
     def __init__(self, config: Config, workspace: Any = None):
         from databricks.sdk import WorkspaceClient
 
@@ -1674,7 +1675,9 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, BrowseMix
             home = f"/Users/{wc.current_user.me().user_name}/aops/agents/{agent_id}"
             wc.workspace.mkdirs(f"/Workspace{home}")  # MLflow and the source sync need the parent folder
             source = Path(tempfile.mkdtemp(prefix=f"aops-{agent_id}-")) / "src"
-            changed = code.prepare(files, source, f"{home}/traces")
+            agent = self.agent(agent_id) or {"agent_id": agent_id, "build_type": "code"}
+            experiment = self.production_experiment(agent, place, wc)
+            changed = code.prepare(files, source, experiment, env=trace_keys(agent, "prod", version, self.stored(place)))
             profile, env = self.cli_env(place)
             rc, log = code.deploy(source, code.app_base(agent_id), f"/Workspace{home}/app", profile, env=env)
             if rc != 0:  # agentbricks may have changed the app before it failed
@@ -1697,6 +1700,11 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, BrowseMix
                 self._event_statement(agent_id, version, kind, gate["requester"],
                                       {"gate_id": gate_id, "previous": previous, "app": name, "app_url": url, **self.target_detail(place)}),
             ])
+            try:
+                self.set_trace_source(agent_id, "prod", self.stored(place), experiment, version)
+                self.ensure_collect_job()
+            except Exception:
+                pass  # traces never fail a deploy
             report = {"status": "succeeded", "agent_id": agent_id, "version": version, "previous": previous, "app": name, "app_url": url}
         except Exception as error:
             self.sql.run(f"UPDATE {self.sql.table('deployments')} SET status = 'failed', detail = parse_json(:d), ended_at = current_timestamp() "
@@ -2052,10 +2060,39 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, BrowseMix
         run = self.w.jobs.run_now(job_id, job_parameters={"id": target_id})
         return run.run_id
 
+    def production_experiment(self, agent: dict[str, Any], place: Any, wc: Any) -> str:
+        """Where a code agent's production traces go: the agent folder when production is the project's workspace
+        (the team reads it in its project), else /Workspace/aops/production/<project>/<agent> in the production
+        workspace (the production app cannot write to a folder of another workspace)."""
+        project = self.project(agent["project_id"]) if agent.get("project_id") else None
+        if project and (project.get("workspace") or None) == self.stored(place):
+            return f"{project['folder_path']}/{agent['agent_id']}/traces"
+        root = f"/Workspace/aops/production/{agent.get('project_id') or '_no_project'}/{agent['agent_id']}"
+        try:
+            wc.workspace.mkdirs(root)
+        except Exception:
+            pass
+        return f"{root}/traces"
+
     def _job_settings(self, kind: str) -> dict[str, Any]:
         from databricks.sdk.service import compute, jobs
 
         registry, wheel = self.config.registry, self.config.dist_wheel
+        if kind == "collect":
+            minutes = int((self.settings().get("trace") or {}).get("interval_minutes") or 60)
+            description = ("aops 트레이스 수집. 정해진 주기로 운영 에이전트의 실험(정책이 정하면 개발 실험도)에서 새 트레이스를 "
+                           f"{registry}.aops_traces로 모읍니다. 빠진 aops 키는 실험과 에이전트의 짝으로 채웁니다.\n"
+                           f"실행 코드: {wheel} 의 aops-job → aops.dbx.traces.TracesMixin.collect_traces")
+            cron = f"0 */{minutes} * * * ?" if minutes < 60 else f"0 0 */{max(1, minutes // 60)} * * ?"
+            return {
+                "name": "aops-collect", "description": description, "max_concurrent_runs": 1,
+                "schedule": jobs.CronSchedule(quartz_cron_expression=cron, timezone_id="UTC"),
+                "environments": [jobs.JobEnvironment(environment_key="aops", spec=compute.Environment(
+                    environment_version="2", dependencies=[wheel, "databricks-sdk>=0.158"]))],
+                "tasks": [jobs.Task(task_key="collect", environment_key="aops", max_retries=1, description=description.split("\n")[0],
+                                    python_wheel_task=jobs.PythonWheelTask(package_name="aops_cli", entry_point="aops-job", parameters=[
+                                        "--kind", "collect", "--id", "-", "--registry", registry, "--warehouse", self.config.warehouse_id]))],
+            }
         code = f"실행 코드: {wheel} 의 aops-job → aops.dbx.service.Service.run_{'evaluation' if kind == 'evaluate' else 'deploy'}"
         if kind == "evaluate":
             description = ("aops 배포 전 평가(Gate). 배포 요청과 aops evaluate마다 aops 서버가 실행합니다.\n"

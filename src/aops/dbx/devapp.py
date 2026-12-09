@@ -125,6 +125,10 @@ class DevAppMixin:
             app = self._wait_compute(caller, name)
             experiment = self.dev_experiment(agent, folder, app)
             detail["experiment"] = experiment
+            try:
+                self.set_trace_source(agent["agent_id"], "dev", caller.workspace, experiment["path"], "dev")  # type: ignore[attr-defined]
+            except Exception:
+                pass  # traces never fail a deploy
             env = {"MLFLOW_TRACKING_URI": "databricks", "MLFLOW_EXPERIMENT_ID": experiment["id"],
                    **trace_keys(agent, "dev", "dev", caller.workspace)}
             files = {**files, "app.yaml": with_env(files["app.yaml"].decode("utf-8"), env).encode("utf-8")}

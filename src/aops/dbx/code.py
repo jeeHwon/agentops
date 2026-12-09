@@ -54,8 +54,9 @@ def check_project(files: dict[str, bytes]) -> dict[str, Any]:
             "detail": "; ".join(problems) if problems else f"Agent Bricks 프로젝트 형식이 맞습니다{note}"}
 
 
-def prepare(files: dict[str, bytes], dest: Path, experiment: str) -> list[str]:
-    """Write the version's files into a fresh folder and point tracing at the production experiment.
+def prepare(files: dict[str, bytes], dest: Path, experiment: str, env: dict[str, str] | None = None) -> list[str]:
+    """Write the version's files into a fresh folder, point tracing at the production experiment and put the aops
+    trace keys in app.yaml's environment (`env`).
 
     The registered zip stays as it is (its hash is the record); only this copy changes. Returns what changed.
     """
@@ -79,7 +80,13 @@ def prepare(files: dict[str, bytes], dest: Path, experiment: str) -> list[str]:
     else:
         text = text.rstrip("\n") + f"\n\n[tracing]\n{line}\n"
     toml.write_text(text, encoding="utf-8")
-    return ["agent.toml"]
+    if not env:
+        return ["agent.toml"]
+    from .devapp import with_env
+
+    app = dest / "app.yaml"
+    app.write_text(with_env(app.read_text(encoding="utf-8") if app.exists() else "", env), encoding="utf-8")
+    return ["agent.toml", "app.yaml"]
 
 
 _BOOTSTRAP = threading.Lock()

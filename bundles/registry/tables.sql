@@ -190,6 +190,40 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.deployments (
 COMMENT '배포 결과. 배포 Job이 쓴다'
 TBLPROPERTIES ('delta.feature.catalogManaged' = 'supported');
 
+CREATE TABLE IF NOT EXISTS __SCHEMA__.trace_sources (
+  agent_id STRING NOT NULL COMMENT '에이전트 ID',
+  env STRING NOT NULL COMMENT 'prod(운영) | dev(개발 앱)',
+  workspace STRING COMMENT '실험이 있는 워크스페이스 (설정의 이름, 비면 서버의 것)',
+  experiment STRING NOT NULL COMMENT '실험 경로(또는 ID)',
+  version STRING COMMENT '그 실험에 쓰는 버전 (개발은 dev)',
+  updated_at TIMESTAMP NOT NULL COMMENT '바뀐 시각 (UTC)',
+  CONSTRAINT trace_sources_pk PRIMARY KEY (agent_id, env)
+)
+COMMENT '트레이스가 쌓이는 실험. 운영 반영과 개발 배포가 쓰고, 수집 Job이 읽는다'
+TBLPROPERTIES ('delta.feature.catalogManaged' = 'supported');
+
+CREATE TABLE IF NOT EXISTS __SCHEMA__.aops_traces (
+  trace_id STRING NOT NULL COMMENT 'MLflow 트레이스 ID',
+  agent_id STRING NOT NULL COMMENT 'aops.agent_id',
+  version STRING COMMENT 'aops.version (개발은 dev)',
+  project_id STRING COMMENT 'aops.project (개인용은 비움)',
+  scope STRING COMMENT 'aops.scope: personal | team',
+  build_type STRING COMMENT 'aops.build_type: skill | code | no_code',
+  env STRING NOT NULL COMMENT 'aops.env: local | dev | prod',
+  workspace STRING COMMENT 'aops.workspace',
+  experiment_id STRING NOT NULL COMMENT '가져온 실험',
+  request_time TIMESTAMP COMMENT '트레이스 시작 시각 (UTC)',
+  execution_ms BIGINT COMMENT '걸린 시간 (밀리초)',
+  status STRING COMMENT 'OK | ERROR 등',
+  session_id STRING COMMENT 'mlflow.trace.session',
+  user STRING COMMENT 'mlflow.trace.user (요청한 사람)',
+  tags VARIANT COMMENT '트레이스 태그 (빠진 aops 키는 실험과 에이전트의 짝으로 채움)',
+  collected_at TIMESTAMP NOT NULL COMMENT '모은 시각 (UTC)',
+  CONSTRAINT aops_traces_pk PRIMARY KEY (trace_id)
+)
+COMMENT '운영 트레이스의 중앙 사본. 수집 Job이 추가만 한다(사람은 지우지 못함). 전체 모니터링과 감사는 이것으로 한다. 트레이스 읽기 그룹이 조회'
+TBLPROPERTIES ('delta.feature.catalogManaged' = 'supported');
+
 CREATE TABLE IF NOT EXISTS __SCHEMA__.agent_production (
   agent_id STRING NOT NULL COMMENT '에이전트 ID',
   current_version STRING NOT NULL COMMENT '지금 운영 버전',

@@ -82,6 +82,8 @@ def add_command(sub: argparse._SubParsersAction) -> None:
     setup.add_argument("--skill-target", choices=["auto", "registry"],
                        help="설정: 스킬 기반의 운영 반영 대상. auto(기본: UC 스킬, 쓸 수 없으면 레지스트리만) · registry(늘 레지스트리만)")
     setup.add_argument("--project-root", help="설정: Projects 루트 (기본 /Workspace/aops/projects)")
+    setup.add_argument("--trace-interval", type=int, help="설정: 트레이스 수집 주기 (분, 기본 60)")
+    setup.add_argument("--trace-readers", help="설정: 중앙 트레이스(aops_traces)를 읽는 그룹")
     setup.add_argument("--project-catalog", help="설정: 프로젝트 스키마를 둘 카탈로그 (기본 운영용 카탈로그)")
     setup.add_argument("--project-name-pattern", help="설정: 프로젝트 ID 형식 (정규식, 예: ^proj-[a-z0-9]+-[a-z0-9]+-[0-9]{4}$)")
     setup.add_argument("--prod-workspace", metavar="URL", help="운영만 다른 워크스페이스로 나눈다 (흔한 경우). 이름은 prod")
@@ -199,6 +201,9 @@ def cmd_admin(args: argparse.Namespace) -> int:
         ]
         if git:  # the Git mirror calls GitHub through this connection; only the aops service principal may use it
             grants.append(f"GRANT USE CONNECTION ON CONNECTION `{git['connection']}` TO `{sp}`")
+        readers = ((current or {}).get("body", {}).get("trace") or {}).get("readers") or getattr(args, "trace_readers", None)
+        if readers:  # the central traces: only the trace readers' group (and admins) read them
+            grants.append(f"GRANT SELECT ON TABLE `{catalog}`.`{schema}`.`aops_traces` TO `{readers}`")
         if args.users_group:  # people read the registry and install aops in a notebook; they write nothing
             group = args.users_group
             grants += [
@@ -386,6 +391,13 @@ def policy_body(args: argparse.Namespace, current: dict[str, Any] | None) -> dic
     for key in ("skill_target", "project_root", "project_catalog", "project_name_pattern"):
         if getattr(args, key, None):
             body[key] = getattr(args, key)
+    trace = dict(body.get("trace") or {})
+    if getattr(args, "trace_interval", None):
+        trace["interval_minutes"] = max(5, int(args.trace_interval))
+    if getattr(args, "trace_readers", None):
+        trace["readers"] = args.trace_readers.strip()
+    if trace:
+        body["trace"] = trace
     return body
 
 
