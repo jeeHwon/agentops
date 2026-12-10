@@ -941,7 +941,21 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         spec = package.front_matter(files.get("SPEC.md", b"").decode("utf-8", "replace"))
         return {"agent_id": agent_id, "build_type": (agent or {}).get("build_type") or str(spec.get("build_type") or "skill").replace("-", "_"),
                 "source": source, "status": "passed" if all(s["status"] != "failed" for s in steps) else "failed",
-                "steps": steps, "files": sorted(files)}
+                "steps": steps, "files": sorted(files), "approval": self._approval_note(agent, spec)}
+
+    def _approval_note(self, agent: dict[str, Any] | None, spec: dict[str, Any]) -> str | None:
+        """Who a deploy request of what was checked would need (a team agent): the policy's rule with these SPEC
+        values, and the named approvers the registry has (as the request takes them)."""
+        if not agent or agent.get("scope") == "personal":
+            return None
+        try:
+            policy = self.policy_for(agent)[1]
+            registry = loads(agent.get("spec")) or {}
+            plan = approval.plan(policy, {**spec, **{k: v for k, v in registry.items() if k in ("owner", "approvers")}},
+                                 validate.approvers_of(registry))
+        except Exception:  # a note only: never fail the check for it
+            return None
+        return "자동 승인 (평가에서 사람이 봐야 할 것이 나오면 승인자가 결정)" if plan["auto"] else plan["why"]
 
     # ── evaluate: the Gate (recorded; a deploy request needs a passed one) ───
 
@@ -1376,9 +1390,11 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         return plan
 
     def filled_seats(self, gate_id: str) -> dict[str, int]:
-        """Approvals so far, per slot (an approval from before slots fills the open one)."""
+        """Approvals so far, per slot (an approval from before slots fills the open one; one approval can fill
+        several slots, kept as "rule1,named")."""
         try:
-            rows = self.sql.run(f"SELECT coalesce(slot, 'open') AS slot, count(DISTINCT approver) AS n FROM {self.sql.table('approvals')} "
+            rows = self.sql.run(f"SELECT s AS slot, count(DISTINCT approver) AS n FROM {self.sql.table('approvals')} "
+                                "LATERAL VIEW explode(split(coalesce(slot, 'open'), ',')) t AS s "
                                 "WHERE gate_id = :g AND decision = 'approve' AND approver <> 'policy:auto' GROUP BY 1", {"g": gate_id})
         except Exception as error:
             if "slot" not in str(error).lower():
@@ -1485,15 +1501,17 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
             raise ServiceError(409, "already_approved", "이미 승인했습니다. 필요한 승인 수는 서로 다른 승인자로 채웁니다", "aops approve")
         exception = self.approval_exception(caller, gate)
         plan, filled = self.gate_plan(gate), self.filled_seats(gate_id)
-        seat = approval.open_seat(plan["slots"], filled, caller.email, caller.groups, gate.get("approvers") or [])
-        if seat is None and exception:  # the development exception fills what is left
-            seat = next((s["id"] for s in plan["slots"] if filled.get(s["id"], 0) < s["count"]), "open")
+        seats = approval.open_seats(plan["slots"], filled, caller.email, caller.groups, gate.get("approvers") or [])
+        if not seats and exception:  # the development exception fills what is left
+            seats = [next((s["id"] for s in plan["slots"] if filled.get(s["id"], 0) < s["count"]), "open")]
+        seat = ",".join(seats) or None
         own = caller.email.lower() == gate["requester"].lower()
         note = ((f"[개발 예외 승인: 정책 dev_approvers{', 본인 요청' if own else ', 지정 승인자 아님'}] " if exception
                  else "[본인 승인: 정책이 허용] " if own else "") + (comment or ""))
         self.sql.run(f"INSERT INTO {self.sql.table('approvals')} (approval_id, gate_id, approver, decision, comment, channel, decided_at, slot) VALUES (:id, :g, :by, 'approve', :c, 'console', current_timestamp(), :slot)",
                      {"id": now_id(), "g": gate_id, "by": caller.email, "c": note or None, "slot": seat})
-        filled[seat] = filled.get(seat, 0) + 1
+        for one in seats:
+            filled[one] = filled.get(one, 0) + 1
         if approval.complete(plan["slots"], filled):
             self._approved(gate, caller.email, "dev_approver" if exception else "self_approval" if own else None)
         return self.gate(gate_id)
