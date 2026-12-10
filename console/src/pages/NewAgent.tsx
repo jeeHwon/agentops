@@ -140,19 +140,21 @@ function TablePicker({ value, onChange }: { value: Picked[]; onChange: (v: Picke
   const [schemas, setSchemas] = useState<string[]>([]);
   const [schema, setSchema] = useState('');
   const [tables, setTables] = useState<{ full_name: string; name: string; kind: 'table' | 'metric_view'; comment?: string | null }[]>([]);
+  const [failed, setFailed] = useState<string | null>(null);
+  const fail = (what: string) => (e: Error) => setFailed(`${what}을 불러오지 못했습니다: ${e.message}`);
   useEffect(() => {
-    get<{ items: { name: string }[] }>('/me/catalogs').then((r) => setCatalogs(r.items.map((c) => c.name))).catch(() => setCatalogs([]));
-  }, []);
+    get<{ items: { name: string }[] }>('/me/catalogs').then((r) => setCatalogs(r.items.map((c) => c.name))).catch(fail('카탈로그 목록'));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     setSchema('');
     setTables([]);
-    if (catalog) get<{ items: { name: string }[] }>(`/me/catalogs/${enc(catalog)}/schemas`).then((r) => setSchemas(r.items.map((s) => s.name))).catch(() => setSchemas([]));
+    if (catalog) get<{ items: { name: string }[] }>(`/me/catalogs/${enc(catalog)}/schemas`).then((r) => setSchemas(r.items.map((s) => s.name))).catch(fail('스키마 목록'));
   }, [catalog]);
   useEffect(() => {
     if (catalog && schema)
       get<{ items: { full_name: string; name: string; kind: 'table' | 'metric_view'; comment?: string | null }[] }>(`/me/catalogs/${enc(catalog)}/schemas/${enc(schema)}/tables`)
         .then((r) => setTables(r.items))
-        .catch(() => setTables([]));
+        .catch(fail('테이블 목록'));
   }, [catalog, schema]);
   return (
     <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-2)' }}>
@@ -188,6 +190,7 @@ function TablePicker({ value, onChange }: { value: Picked[]; onChange: (v: Picke
           ))}
         </div>
       )}
+      {failed && <Alert componentId="aops.new.tables.error" type="error" closable={false} message={failed} description="내 권한으로 테이블 목록을 읽어야 만들 수 있습니다. 관리자에게 카탈로그 권한을 확인하세요." />}
       <ServiceAccess tables={value.map((t) => t.full_name)} />
       {value.length > 0 && (
         <div css={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--db-space-1)' }}>

@@ -42,6 +42,8 @@ class SelfCheck(BaseModel):
     status: Literal["passed", "failed"]
     steps: list[ValidationStep] = Field(default_factory=list)
     files: list[str] = Field(default_factory=list)
+    approval: str | None = Field(None, examples=["정책 규칙 1: ai-leads 1명 + 지정 승인자 boss@example.com 중 1명"],
+                                 description="조직용: 이 내용으로 배포를 요청하면 필요한 승인 (정책과 레지스트리의 지정 승인자로)")
 
 
 class RegisterRequest(BaseModel):

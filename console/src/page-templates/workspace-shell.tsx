@@ -15,6 +15,8 @@ export interface WorkspaceShellNavigationItem {
   group?: string;
   active?: boolean;
   disabled?: boolean;
+  /** aops: a count after the label (e.g. requests waiting for me); hidden when 0 */
+  badge?: number;
 }
 
 export interface WorkspaceShellProps {
@@ -139,6 +141,23 @@ function renderNavigationItems({
               {item.label}
             </Typography.Text>
           </span>
+          {!!item.badge && (
+            <span
+              aria-label={`${item.badge}건`}
+              css={{
+                display: collapsed ? 'none' : 'inline-flex',
+                marginInlineStart: 'auto',
+                padding: '0 var(--db-space-1)',
+                borderRadius: 'var(--db-shape-control)',
+                background: 'var(--db-dialog-combobox-count-badge-surface)',
+                color: 'var(--db-nav-list-badge-text)',
+                fontSize: 'var(--db-nav-list-badge-font-size)',
+                [compactMediaQuery]: { display: 'inline-flex' },
+              }}
+            >
+              {item.badge}
+            </span>
+          )}
         </span>
       </Button>
     );

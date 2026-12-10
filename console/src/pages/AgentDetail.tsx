@@ -7,6 +7,7 @@ import {
   Header,
   KeyValueList,
   KeyValueListItem,
+  Stepper,
   Table,
   TableSkeleton,
   Tabs,
@@ -206,10 +207,45 @@ export function AgentDetailPage({ id, me, action, target }: { id: string; me: Me
     </>
   );
 
+  // the lifecycle at a glance: where this agent is (the actions are in the 작업 menu); personal agents stop at the evaluation
+  type StepStatus = 'completed' | 'loading' | 'upcoming' | 'error' | 'warning';
+  const lastRun = a?.last_validation;
+  const reviewNeeded = ['failed', 'error', 'stale'].includes(lastRun || '') || a?.last_review === 'fail';
+  const openGate = gates.data?.items.find((g) => g.decision === 'validating' || g.decision === 'pending_approval');
+  const lastGate = gates.data?.items[0];
+  const lifecycle: { title: string; description?: string; status: StepStatus }[] = !a
+    ? []
+    : [
+        { title: '개발', status: 'completed', description: kind === 'no_code' ? '개발용 Genie' : folder.data ? '워크스페이스 폴더' : 'PC 폴더' },
+        { title: '셀프 체크', status: a.latest_version || lastRun ? 'completed' : 'upcoming', description: '언제든, 기록 안 함' },
+        ...(personal
+          ? []
+          : [{ title: '등록', status: (a.latest_version ? 'completed' : 'upcoming') as StepStatus, description: a.latest_version ? `최신 ${a.latest_version}` : '아직 버전 없음' }]),
+        {
+          title: '평가',
+          status: !lastRun ? 'upcoming' : reviewNeeded ? 'error' : lastRun === 'running' || lastRun === 'queued' ? 'loading' : 'completed',
+          description: !lastRun ? '아직' : reviewNeeded ? '검토 필요' : lastRun === 'running' || lastRun === 'queued' ? '평가 중' : '통과',
+        },
+        ...(personal
+          ? []
+          : [
+              {
+                title: '승인',
+                status: (openGate ? 'loading' : lastGate?.decision === 'rejected' ? 'error' : lastGate?.decision === 'approved' ? 'completed' : 'upcoming') as StepStatus,
+                description: openGate ? `${GATE_STATUS[openGate.decision]?.[0] || openGate.decision} ${openGate.version}` : lastGate ? `${GATE_STATUS[lastGate.decision]?.[0] || lastGate.decision} ${lastGate.version}` : '배포 요청 때',
+              },
+              { title: '운영', status: (a.production_version ? 'completed' : 'upcoming') as StepStatus, description: a.production_version ? `운영 ${a.production_version}` : '아직 운영 버전 없음' },
+            ]),
+      ];
+  const currentStep = lifecycle.findIndex((s) => s.status !== 'completed');
+
   const sections = (
     <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-4)' }}>
       {notices}
       {a?.description && <Typography.Paragraph>{a.description}</Typography.Paragraph>}
+      {lifecycle.length > 0 && (
+        <Stepper steps={lifecycle} currentStepIndex={currentStep === -1 ? lifecycle.length - 1 : currentStep} localizeStepNumber={(i) => `${i + 1}`} />
+      )}
       <Tabs.Root componentId="aops.agent.tabs" defaultValue="versions">
         <Tabs.List>
           <Tabs.Trigger value="versions">버전</Tabs.Trigger>

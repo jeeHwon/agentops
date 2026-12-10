@@ -46,6 +46,8 @@ export interface CheckDoc {
   status: string;
   source: string;
   steps: { name: string; rules: Rule[] }[];
+  /** team agents: who a deploy request of this would need */
+  approval?: string | null;
 }
 
 /** A self-check result: passed or not, then only the rules that did not pass. */
@@ -60,6 +62,7 @@ export function CheckResult({ result }: { result: CheckDoc }): JSX.Element {
         message={result.status === 'passed' ? (problems.length ? '통과 (확인할 것 있음)' : '통과') : '고칠 곳이 있습니다'}
         description={`${result.source} · 기록하지 않습니다`}
       />
+      {result.approval && <Alert componentId="aops.check.approval" type="info" closable={false} message="배포 요청 때 필요한 승인" description={result.approval} />}
       {problems.length > 0 && (
         <SimpleTable
           id="aops.check.rules"

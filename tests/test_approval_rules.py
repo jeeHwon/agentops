@@ -34,6 +34,11 @@ def test_named_approvers_take_the_open_seat_and_never_replace_a_group_seat():
     assert approval.open_seat(strict["slots"], filled, "kim@x.com", ["ai-leads"], named) == "rule1"
     assert approval.complete(strict["slots"], {"named": 1, "rule1": 1})
 
+    # a named approver who is also in the rule's group: one approval fills both seats
+    assert approval.open_seats(strict["slots"], {}, "boss@x.com", ["ai-leads"], named) == ["rule1", "named"]
+    assert approval.complete(strict["slots"], {"rule1": 1, "named": 1})
+    assert approval.open_seats(strict["slots"], {"rule1": 1}, "boss@x.com", ["ai-leads"], named) == ["named"]
+
     auto = approval.plan(RULES, {"data_sensitivity": "public", "service_criticality": "low"}, named)
     assert not auto["auto"] and auto["slots"] == [{"id": "named", "named": True, "count": 1}]
 

@@ -62,6 +62,11 @@ export function App(): JSX.Element {
   const route = useRoute();
   const [me, setMe] = useState<Me | null>(null);
   const [version, setVersion] = useState<{ aops: string; edition: string } | null>(null);
+  const [toApprove, setToApprove] = useState(0);
+  // requests waiting for me: read when the screen changes (an approval or a new request shows on the next move)
+  useEffect(() => {
+    get<{ items: unknown[] }>('/release-gates?to_approve=true').then((p) => setToApprove(p.items.length)).catch(() => setToApprove(0));
+  }, [route.parts.join('/')]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     get<Me>('/meta/me').then(setMe).catch(() => setMe(null));
     get<{ aops: string; edition: string }>('/meta/version').then(setVersion).catch(() => setVersion(null));
@@ -94,7 +99,7 @@ export function App(): JSX.Element {
   return (
     <WorkspaceShell
       componentId="aops.shell"
-      navigation={NAVIGATION}
+      navigation={NAVIGATION.map((n) => (n.id === 'gates' ? { ...n, badge: toApprove } : n))}
       activeNavigationId={section === 'new' ? 'agents' : section === 'help' ? 'guide' : section}
       onNavigationChange={(id) => go(`#/${id}`)}
       navigationFooterGroup="_footer"
@@ -127,7 +132,7 @@ export function App(): JSX.Element {
         ) : section === 'genie' ? (
           <GenieCheckPage key={route.params.get('space') || ''} space={route.params.get('space')} />
         ) : section === 'guide' || section === 'help' ? (
-          <GuidePage tab={route.params.get('tab') || 'kinds'} />
+          <GuidePage tab={route.params.get('tab') || 'start'} />
         ) : section === 'register' ? (
           <RegisterPage key={route.params.toString()} agent={route.params.get('agent')} genie={!!route.params.get('genie')} path={route.params.get('path')} />
         ) : section === 'new' ? (

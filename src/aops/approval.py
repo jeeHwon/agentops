@@ -89,6 +89,12 @@ def open_seat(slots: list[dict[str, Any]], filled: dict[str, int], email: str, g
     return None
 
 
+def open_seats(slots: list[dict[str, Any]], filled: dict[str, int], email: str, groups: list[str], named: list[str]) -> list[str]:
+    """Every open slot this person's one approval fills: a named approver who is also in the rule's group fills both
+    (each condition is met; asking them twice would leave the request waiting for ever)."""
+    return [s["id"] for s in slots if filled.get(s["id"], 0) < s["count"] and eligible(s, email, groups, named)]
+
+
 def complete(slots: list[dict[str, Any]], filled: dict[str, int]) -> bool:
     return all(filled.get(s["id"], 0) >= s["count"] for s in slots)
 
