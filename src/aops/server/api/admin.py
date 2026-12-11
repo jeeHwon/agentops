@@ -147,7 +147,7 @@ def policy_names(request: Request) -> list[PolicyName]:
     active = {r["name"]: r["policy_version"] for r in svc.policies() if r["status"] == "active"}
     projects = svc.project_rows()
     return [PolicyName(name=n, policy_version=active.get(n),
-                       projects=sorted(p["project_id"] for p in projects if (p.get("policy") or "default") == n)) for n in svc.policy_names()]
+                       projects=sorted(p["project_id"] for p in projects if n in svc.allowed_policies(p))) for n in svc.policy_names()]
 
 
 @router.get("/policies/current", summary="현재 정책", **command("aops admin policy show", DBX))

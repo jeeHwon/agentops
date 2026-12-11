@@ -17,6 +17,7 @@ class AgentCreate(BaseModel):
     scope: Literal["personal", "team"] = Field("personal", description="personal(개인용: 내 폴더, 혼자 개발·시험, 등록·배포 없음) · "
                                                "team(조직용: 프로젝트 폴더, 참여자가 함께 개발, 등록·배포)")
     project: str | None = Field(None, examples=["proj-hr-team1-0001"], description="team: 속할 프로젝트 ID")
+    policy: str | None = Field(None, examples=["strict"], description="team: 따를 정책 (프로젝트가 허용한 것 중). 비우면 프로젝트의 기본 정책")
     collaborators: list[str] = Field(default_factory=list, examples=[["kim@example.com"]],
                                      description="team: 협업자(프로젝트 참여자 중에서). 만든 사람은 늘 협업자")
     type: AgentType = Field("skill", description="`--type`: skill(누구나) · code(AI 개발자) · no_code(Genie)")
@@ -227,6 +228,14 @@ def create_agent(body: AgentCreate, request: Request) -> AgentCreated:
 
     svc = service_for("aops init")
     caller = caller_of(request, svc)
+    policy = svc.check_policy_choice(body.project, body.policy) if body.scope == "team" else None
+    row = _create(svc, caller, body, request)
+    if policy:
+        svc.record_agent_policy(row.agent_id, policy)
+    return row
+
+
+def _create(svc: Any, caller: Any, body: AgentCreate, request: Request) -> AgentCreated:
     if body.type != "no_code":
         files = template_files(body, _server_url(request), caller.email)
         row = svc.create_in_workspace(caller, body.type, body.name, files, _spec(body, caller.email), body.location,

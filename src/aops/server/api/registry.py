@@ -52,6 +52,7 @@ class AgentStatus(Agent):
     target_workspace: str | None = Field(None, examples=["project"],
                                          description="운영 워크스페이스 (SPEC.md target_workspace, 없으면 정책 기본. 워크스페이스가 여럿이고 코드·노코드일 때, 에이전트 한 건을 볼 때)")
     scope: Literal["personal", "team"] | None = Field(None, description="개인용·조직용 (비면 프로젝트가 생기기 전의 에이전트)")
+    policy: str | None = Field(None, examples=["default", "strict"], description="따르는 정책 (에이전트 한 건을 볼 때: 고른 것, 없으면 프로젝트의 기본)")
     project_id: str | None = Field(None, examples=["proj-hr-team1-0001"], description="조직용: 속한 프로젝트")
     collaborators: list[str] = Field(default_factory=list, description="조직용: 협업자 (담당자는 늘 협업자)")
     updated_at: datetime | None = None
@@ -383,7 +384,26 @@ def get_agent(agent_id: str, request: Request) -> AgentStatus:
     agent = svc.agent(agent_id) or {}
     return AgentStatus(**{**row, "pending_gates": int(row.get("pending_gates") or 0), "approvers": svc.agent_approvers(agent_id),
                           "target_workspace": svc.agent_target(agent_id), "scope": agent.get("scope"), "project_id": agent.get("project_id"),
+                          "policy": svc.policy_name_for(agent),
                           "collaborators": loads(agent.get("collaborators")) or []})
+
+
+class AgentPolicy(BaseModel):
+    policy: str = Field(examples=["strict"], description="프로젝트가 허용한 정책 중 하나")
+
+
+class AgentPolicyChanged(BaseModel):
+    agent_id: str
+    policy: str
+    before: str
+
+
+@router.put("/agents/{agent_id}/policy", summary="에이전트의 정책 바꾸기", **command("aops project policy", DBX, screen="console 에이전트", note=(
+    "조직용만. 프로젝트 관리자(폴더 CAN_MANAGE)와 관리자가 프로젝트가 허용한 정책 중에서 바꾼다. 이력에 남고, 진행 중인 요청은 시작할 때의 정책 버전을 쓴다")))
+def set_agent_policy(agent_id: str, body: AgentPolicy, request: Request) -> AgentPolicyChanged:
+    svc = service_for("aops project policy")
+    caller = caller_of(request, svc)
+    return AgentPolicyChanged(**svc.set_agent_policy(caller, agent_id, body.policy))
 
 
 class TraceLink(BaseModel):

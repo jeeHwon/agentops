@@ -1,6 +1,6 @@
 """Projects: the top unit that groups team agents (a folder under the Projects root and a UC schema)."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
@@ -16,7 +16,8 @@ class ProjectRow(BaseModel):
     folder_path: str = Field(examples=["/Workspace/aops/projects/proj-hr-team1-0001"])
     workspace: str | None = Field(None, description="폴더가 있는 워크스페이스 (설정의 이름, 비면 서버의 것)")
     schema_full_name: str | None = Field(None, examples=["aops.proj_hr_team1_0001"], description="프로젝트 스키마 (버전 파일·UC 스킬)")
-    policy: str | None = Field(None, description="지정된 정책 (비면 조직 기본 정책)")
+    policy: str | None = Field(None, description="기본 정책 (비면 조직 기본 정책). 새 에이전트가 처음에 고르는 것")
+    allowed_policies: list[str] = Field(default_factory=list, description="이 프로젝트의 에이전트가 고를 수 있는 정책 (기본 정책이 맨 앞)")
     origin: Literal["aops", "folder"] = Field(description="aops(aops 화면에서 만듦) · folder(조직이 폴더를 직접 만듦)")
     status: Literal["active", "archived"]
     known: bool = Field(True, description="레지스트리에 있다. false면 루트 아래에서 찾았고 처음 쓸 때 등록된다")
@@ -43,7 +44,9 @@ class ParticipantsChange(BaseModel):
 
 
 class PolicyAssign(BaseModel):
-    policy: str | None = Field(None, description="정책 이름. 비우면 조직 기본 정책")
+    policy: str | None = Field(None, description="기본 정책 이름. 비우면 조직 기본 정책")
+    allowed: list[str] | None = Field(None, examples=[["default", "strict"]],
+                                      description="에이전트가 고를 수 있는 정책 (관리자가 만든 것 중). 기본 정책은 늘 들어간다. 비우면 지금 목록 그대로")
 
 
 def _svc(command_name: str, request: Request):
@@ -57,7 +60,7 @@ def _svc(command_name: str, request: Request):
             note="레지스트리의 프로젝트와, Projects 루트 아래에서 찾은 폴더(조직이 직접 만든 것). 찾은 폴더는 처음 쓸 때 등록된다"))
 def list_projects(request: Request) -> list[ProjectRow]:
     svc, _ = _svc("aops project list", request)
-    return [ProjectRow(**{k: p.get(k) for k in ProjectRow.model_fields if k in p}) for p in svc.list_projects()]
+    return [_row(svc, p) for p in svc.list_projects()]
 
 
 @router.post("/projects", status_code=201, summary="새 프로젝트", **command("aops project create", DBX, screen="프로젝트",
@@ -67,14 +70,14 @@ def list_projects(request: Request) -> list[ProjectRow]:
 def create_project(body: ProjectNew, request: Request) -> ProjectRow:
     svc, caller = _svc("aops project create", request)
     row = svc.create_project(caller, body.project_id, body.display_name, body.participants)
-    return ProjectRow(**{k: row.get(k) for k in ProjectRow.model_fields if k in row})
+    return _row(svc, row)
 
 
 @router.get("/projects/{project_id}", summary="프로젝트 보기", **command("aops project show", DBX, screen="프로젝트"))
 def get_project(project_id: str, request: Request) -> ProjectRow:
     svc, _ = _svc("aops project show", request)
     row = svc.project_or_404(project_id)
-    return ProjectRow(**{k: row.get(k) for k in ProjectRow.model_fields if k in row})
+    return _row(svc, row)
 
 
 @router.get("/projects/{project_id}/participants", summary="참여자", **command("aops project participants", DBX, screen="프로젝트",
@@ -96,19 +99,24 @@ def change_participants(project_id: str, body: ParticipantsChange, request: Requ
 def archive_project(project_id: str, request: Request) -> ProjectRow:
     svc, caller = _svc("aops project archive", request)
     row = svc.set_project_status(caller, project_id, archived=True)
-    return ProjectRow(**{k: row.get(k) for k in ProjectRow.model_fields if k in row})
+    return _row(svc, row)
 
 
 @router.post("/projects/{project_id}/unarchive", summary="프로젝트 보관 풀기", **command("aops project unarchive", DBX, screen="프로젝트"))
 def unarchive_project(project_id: str, request: Request) -> ProjectRow:
     svc, caller = _svc("aops project unarchive", request)
     row = svc.set_project_status(caller, project_id, archived=False)
-    return ProjectRow(**{k: row.get(k) for k in ProjectRow.model_fields if k in row})
+    return _row(svc, row)
 
 
-@router.put("/projects/{project_id}/policy", summary="프로젝트 정책 지정", **command("aops project policy", DBX, screen="관리",
-            note="관리자만. 비우면 조직 기본 정책"))
+@router.put("/projects/{project_id}/policy", summary="프로젝트의 정책 (기본·고를 수 있는 것)", **command("aops project policy", DBX, screen="프로젝트",
+            note="프로젝트 관리자(폴더 CAN_MANAGE)와 관리자. 정책 자체는 관리자가 [정책]에서 만들고, 여기서는 그중에서 고른다. "
+                 "새 조직용 에이전트는 만들 때 허용된 것 중 하나를 고른다(기본이 미리 선택)"))
 def assign_policy(project_id: str, body: PolicyAssign, request: Request) -> ProjectRow:
     svc, caller = _svc("aops project policy", request)
-    row = svc.assign_policy(caller, project_id, body.policy)
-    return ProjectRow(**{k: row.get(k) for k in ProjectRow.model_fields if k in row})
+    row = svc.assign_policy(caller, project_id, body.policy, body.allowed)
+    return _row(svc, row)
+
+
+def _row(svc: Any, row: dict[str, Any]) -> ProjectRow:
+    return ProjectRow(**{**{k: row.get(k) for k in ProjectRow.model_fields if k in row}, "allowed_policies": svc.allowed_policies(row)})

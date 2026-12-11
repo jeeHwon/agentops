@@ -295,7 +295,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.projects (
   folder_object_id BIGINT COMMENT '폴더의 워크스페이스 객체 ID. 이름이 바뀌어도 같은 프로젝트임을 알아본다',
   workspace STRING COMMENT '폴더가 있는 워크스페이스 (설정의 이름, 비면 서버의 것)',
   schema_full_name STRING NOT NULL COMMENT '프로젝트 스키마 <프로젝트 카탈로그>.<ID의 -를 _로>',
-  policy STRING COMMENT '지정된 정책 이름 (비면 조직 기본 정책). 관리자만 바꾼다',
+  policy STRING COMMENT '기본 정책 이름 (비면 조직 기본 정책). 프로젝트 관리자·관리자가 허용한 정책 중에서 정한다',
   origin STRING NOT NULL COMMENT '만든 길. aops(aops 화면) | folder(조직이 폴더를 직접 만듦)',
   status STRING NOT NULL COMMENT 'active | archived(보관: 새 에이전트·배포 요청을 막음)',
   created_by STRING NOT NULL COMMENT '만든 사람 (폴더를 직접 만들었으면 처음 쓴 사람)',
@@ -306,6 +306,8 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.projects (
 COMMENT '프로젝트: 조직용 에이전트를 묶는 가장 위 단위. 폴더 하나와 UC 스키마 하나'
 TBLPROPERTIES ('delta.feature.catalogManaged' = 'supported');
 
+ALTER TABLE __SCHEMA__.projects ADD COLUMNS (allowed_policies ARRAY<STRING> COMMENT '이 프로젝트의 에이전트가 고를 수 있는 정책 (관리자가 만든 것 중에서 프로젝트 관리자가 고름). 기본 정책(policy)은 늘 포함');
+ALTER TABLE __SCHEMA__.agents ADD COLUMNS (policy STRING COMMENT '조직용: 만들 때 고른 정책 (프로젝트가 허용한 것 중). 비면 프로젝트의 기본 정책. 바꾸는 것은 프로젝트 관리자·관리자');
 ALTER TABLE __SCHEMA__.aops_traces ADD COLUMNS (input_tokens BIGINT COMMENT '입력 토큰 (mlflow.trace.tokenUsage, LLM 스팬의 합)', output_tokens BIGINT COMMENT '출력 토큰', cache_read_tokens BIGINT COMMENT '입력 중 캐시에서 읽은 토큰');
 ALTER TABLE __SCHEMA__.agent_versions ADD COLUMNS (note STRING COMMENT '등록 사유 (선택, 등록할 때 적음). Git 커밋 메시지의 제목에도 들어간다');
 -- 워크스페이스가 여럿일 때 (정책 workspaces): 개발용·운영용이 있는 곳. 비어 있으면 aops 서버의 워크스페이스
@@ -362,7 +364,7 @@ ALTER TABLE __SCHEMA__.projects ADD CONSTRAINT projects_origin CHECK (origin IN 
 ALTER TABLE __SCHEMA__.agents DROP CONSTRAINT IF EXISTS agents_scope;
 ALTER TABLE __SCHEMA__.agents ADD CONSTRAINT agents_scope CHECK (scope IS NULL OR scope IN ('personal', 'team'));
 ALTER TABLE __SCHEMA__.agent_events DROP CONSTRAINT IF EXISTS agent_events_type;
-ALTER TABLE __SCHEMA__.agent_events ADD CONSTRAINT agent_events_type CHECK (event_type IN ('create', 'register', 'validate', 'evaluate', 'gate_requested', 'gate_approved', 'gate_rejected', 'gate_canceled', 'deploy', 'rollback', 'promote', 'load', 'git', 'archive', 'unarchive', 'collaborators', 'project_create', 'project_archive', 'project_unarchive', 'participants', 'policy_assign', 'dev_deploy', 'owner_change'));
+ALTER TABLE __SCHEMA__.agent_events ADD CONSTRAINT agent_events_type CHECK (event_type IN ('create', 'register', 'validate', 'evaluate', 'gate_requested', 'gate_approved', 'gate_rejected', 'gate_canceled', 'deploy', 'rollback', 'promote', 'load', 'git', 'archive', 'unarchive', 'collaborators', 'project_create', 'project_archive', 'project_unarchive', 'participants', 'policy_assign', 'dev_deploy', 'owner_change', 'policy_change'));
 ALTER TABLE __SCHEMA__.agent_version_git DROP CONSTRAINT IF EXISTS agent_version_git_status;
 ALTER TABLE __SCHEMA__.agent_version_git ADD CONSTRAINT agent_version_git_status CHECK (status IN ('synced', 'failed', 'skipped'));
 

@@ -299,21 +299,64 @@ class ProjectsMixin:
         ])
         return self.project(project_id) or {**project, "status": status}
 
-    def assign_policy(self, caller: Caller, project_id: str, policy: str | None) -> dict[str, Any]:
-        from .service import is_admin
+    @staticmethod
+    def allowed_policies(project: dict[str, Any]) -> list[str]:
+        """The policies the project's agents may be made with: its default first, then the others it allows."""
+        default = project.get("policy") or "default"
+        raw = project.get("allowed_policies")
+        allowed = json.loads(raw) if isinstance(raw, str) else list(raw or [])
+        return [default] + [p for p in allowed if p and p != default]
 
-        if not is_admin(caller):
-            raise ServiceError(403, "not_admin", "프로젝트의 정책은 관리자만 지정합니다", "aops project policy")
-        policy = (policy or "").strip() or None
-        if policy and policy != "default" and policy not in self.policy_names():
-            raise ServiceError(404, "no_such_policy", f"그런 정책이 없습니다: {policy}. 관리 화면에서 먼저 만드세요", "aops project policy")
+    def assign_policy(self, caller: Caller, project_id: str, policy: str | None, allowed: list[str] | None = None) -> dict[str, Any]:
+        """The project's default policy and the others its agents may choose. Policies are made by admins; the project
+        manager (CAN_MANAGE on the folder) and admins choose among them."""
+        names = set(self.policy_names()) | {"default"}
+        policy = (policy or "").strip() or "default"
+        for name in [policy, *(allowed or [])]:  # the names first: a policy that is not there is the clearest answer
+            if name and name.strip() not in names:
+                raise ServiceError(404, "no_such_policy", f"그런 정책이 없습니다: {name}. 관리자가 [정책]에서 먼저 만듭니다", "aops project policy")
+        self._require_project_manager(caller, project_id, "aops project policy")
+        chosen = [p.strip() for p in (allowed if allowed is not None else self.allowed_policies(self.project_or_404(project_id))) if p and p.strip()]
+        chosen = [policy] + [p for p in dict.fromkeys(chosen) if p != policy]
         project = self.ensure_project(caller, project_id)
         self.sql.atomic([
-            (f"UPDATE {self.sql.table('projects')} SET policy = :pol, updated_at = current_timestamp() WHERE project_id = :p",
-             {"pol": policy or None, "p": project["project_id"]}),
-            self._event_statement(event_key(project_id), None, "policy_assign", caller.email, {"policy": policy}),
+            (f"UPDATE {self.sql.table('projects')} SET policy = :pol, allowed_policies = from_json(:al, 'array<string>'), "
+             "updated_at = current_timestamp() WHERE project_id = :p",
+             {"pol": None if policy == "default" else policy, "al": json.dumps(chosen), "p": project["project_id"]}),
+            self._event_statement(event_key(project_id), None, "policy_assign", caller.email, {"policy": policy, "allowed": chosen}),
         ])
-        return self.project(project_id) or {**project, "policy": policy}
+        return self.project(project_id) or {**project, "policy": policy, "allowed_policies": chosen}
+
+    def check_policy_choice(self, project_id: str | None, policy: str | None) -> str:
+        """The policy a new team agent is made with: the one asked for if its project allows it, else the project's default."""
+        project = self.project_or_404(project_id) if project_id else {}
+        allowed = self.allowed_policies(project)
+        if not policy:
+            return allowed[0]
+        if policy not in allowed:
+            raise ServiceError(409, "policy_not_allowed", f"이 프로젝트가 허용하지 않은 정책입니다: {policy}. 고를 수 있는 것: {', '.join(allowed)}",
+                               "aops init")
+        return policy
+
+    def record_agent_policy(self, agent_id: str, policy: str) -> None:
+        self.sql.run(f"UPDATE {self.sql.table('agents')} SET policy = :pol WHERE agent_id = :a", {"pol": policy, "a": agent_id})
+
+    def set_agent_policy(self, caller: Caller, agent_id: str, policy: str) -> dict[str, Any]:
+        """Change a team agent's policy to another its project allows: the project manager and admins. A request in
+        progress keeps the policy version it started with."""
+        agent = self.agent(agent_id)  # type: ignore[attr-defined]
+        if not agent:
+            raise ServiceError(404, "not_found", f"등록된 에이전트가 아닙니다: {agent_id}", "aops project policy")
+        if agent.get("scope") == "personal" or not agent.get("project_id"):
+            raise ServiceError(409, "personal_agent", "개인용 에이전트는 조직 기본 정책을 따릅니다", "aops project policy")
+        self._require_project_manager(caller, agent["project_id"], "aops project policy")
+        chosen = self.check_policy_choice(agent["project_id"], policy)
+        before = self.policy_name_for(agent)  # type: ignore[attr-defined]
+        self.sql.atomic([
+            (f"UPDATE {self.sql.table('agents')} SET policy = :pol, updated_at = current_timestamp() WHERE agent_id = :a", {"pol": chosen, "a": agent_id}),
+            self._event_statement(agent_id, None, "policy_change", caller.email, {"before": before, "after": chosen}),
+        ])
+        return {"agent_id": agent_id, "policy": chosen, "before": before}
 
     # ── team agents ─────────────────────────────────────────────────────────
 

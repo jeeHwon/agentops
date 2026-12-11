@@ -146,3 +146,24 @@ def test_a_personal_agent_is_evaluated_on_a_snapshot_of_its_folder():
     svc._start_run = lambda caller, agent_id, version, sha: started.append((version, sha)) or {}
     svc.start_evaluation(Caller("me@x.com"), "mine")
     assert started[0][0] == "snapshot" and uploaded == [f"/Volumes/c/s/mine/checks/{started[0][1]}.zip"]
+
+
+def test_a_team_agent_follows_the_policy_it_was_made_with_else_its_projects_default():
+    projects = {"proj-a": {"project_id": "proj-a", "policy": "auto-deploy", "allowed_policies": '["auto-deploy", "default"]'}}
+    svc = service(ROWS, projects)
+    assert svc.allowed_policies(projects["proj-a"]) == ["auto-deploy", "default"]
+    assert svc.allowed_policies({"policy": None, "allowed_policies": None}) == ["default"]
+    assert svc.policy_name_for({"project_id": "proj-a", "scope": "team", "policy": "default"}) == "default"
+    assert svc.policy_name_for({"project_id": "proj-a", "scope": "team", "policy": None}) == "auto-deploy"
+    assert svc.policy_name_for({"project_id": "proj-a", "scope": "personal", "policy": "auto-deploy"}) == "default"
+
+
+def test_a_new_agent_chooses_among_the_policies_its_project_allows():
+    projects = {"proj-a": {"project_id": "proj-a", "policy": "auto-deploy", "allowed_policies": '["auto-deploy", "default"]'}}
+    svc = service(ROWS, projects)
+    svc.project_or_404 = lambda project_id: projects[project_id]
+    assert svc.check_policy_choice("proj-a", None) == "auto-deploy"  # the project's default, chosen beforehand
+    assert svc.check_policy_choice("proj-a", "default") == "default"
+    with pytest.raises(ServiceError) as error:
+        svc.check_policy_choice("proj-a", "strict")
+    assert error.value.code == "policy_not_allowed"
