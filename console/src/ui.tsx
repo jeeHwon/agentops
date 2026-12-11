@@ -1,4 +1,4 @@
-import { Alert, Empty, Table, TableCell, TableHeader, TableRow, TableSkeleton, Tag, type TagColors } from '@databricks/design-system';
+import { Alert, Empty, Table, TableCell, TableHeader, TableRow, TableSkeleton, Tag, type TagColors, Typography } from '@databricks/design-system';
 import type { ReactNode } from 'react';
 
 // Pieces every screen uses the same way.
@@ -51,3 +51,26 @@ export function Page({ children }: { children: ReactNode }) {
 }
 
 export const enc = encodeURIComponent;
+
+/** 1.2K, 3.4M: token counts at a glance (the exact number is in the title). */
+export function compact(n: number | null | undefined): string {
+  if (n == null) return '–';
+  const abs = Math.abs(n);
+  if (abs >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
+  if (abs >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (abs >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+  return String(Math.round(n));
+}
+
+/** A number with its label, the way workspace overview pages show a KPI. */
+export function Stat({ label, value, title }: { label: string; value: ReactNode; title?: string }) {
+  return (
+    <div
+      title={title}
+      css={{ border: '1px solid var(--db-border-base)', borderRadius: 'var(--db-shape-container-small)', padding: 'var(--db-space-3) var(--db-space-4)', minWidth: 128 }}
+    >
+      <Typography.Text color="secondary">{label}</Typography.Text>
+      <div css={{ fontSize: 'var(--db-font-size-lg, 18px)', fontWeight: 600, marginTop: 'var(--db-space-1)' }}>{value}</div>
+    </div>
+  );
+}

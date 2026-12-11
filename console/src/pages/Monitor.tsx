@@ -1,10 +1,10 @@
-import { Alert, Button, Header, Typography, useSnackBar } from '@databricks/design-system';
+import { Alert, Button, Header, SegmentedControlButton, SegmentedControlGroup, Typography, useSnackBar } from '@databricks/design-system';
 import { type ReactNode, useState } from 'react';
 
-import { get, post, type Me } from '../api';
+import { get, post, type Me, type UsageRow } from '../api';
 import { RUN_STATUS, when } from '../format';
 import { useLoad } from '../load';
-import { enc, Loaded, Page, SimpleTable, StatusTag } from '../ui';
+import { compact, enc, Loaded, Page, SimpleTable, StatusTag } from '../ui';
 
 interface Status {
   server_version: string;
@@ -50,6 +50,8 @@ export function MonitorPage({ me }: { me: Me | null }): JSX.Element {
   const devApps = useLoad(() => get<DevApp[]>('/monitor/dev-apps').catch(() => []), []);
   const [busy, setBusy] = useState(false);
   const admin = !!me?.roles.includes('admin');
+  const [scope, setScope] = useState<'me' | 'all'>('me');
+  const usage = useLoad(() => get<{ rows: UsageRow[] }>(`/monitor/usage?scope=${scope}&days=30`), [scope]);
 
   const dashboard = async () => {
     setBusy(true);
@@ -102,6 +104,40 @@ export function MonitorPage({ me }: { me: Me | null }): JSX.Element {
             }
           />
         )}
+
+        <Section title="토큰 사용량 (최근 30일)">
+          {admin && (
+            <div>
+              <SegmentedControlGroup componentId="aops.monitor.usage.scope" name="usage-scope" value={scope} onChange={(e) => setScope(e.target.value)}>
+                <SegmentedControlButton value="me">내 에이전트</SegmentedControlButton>
+                <SegmentedControlButton value="all">전체</SegmentedControlButton>
+              </SegmentedControlGroup>
+            </div>
+          )}
+          <Loaded load={usage}>
+            {(u) => (
+              <SimpleTable
+                id="aops.monitor.usage"
+                heads={['에이전트', '환경', '요청', '입력', '출력', '합계', '캐시 읽기', '사용자', '오류', '마지막 요청']}
+                empty={scope === 'me' ? '내가 담당·협업하는 에이전트의 트레이스가 아직 없습니다.' : '모은 트레이스가 아직 없습니다.'}
+                rows={u.rows.map((r) => [
+                  <Typography.Link componentId="aops.monitor.usage.agent" href={`#/agents/${enc(r.key)}`}>
+                    {r.key}
+                  </Typography.Link>,
+                  r.env === 'prod' ? '운영' : r.env === 'dev' ? '개발' : r.env || '–',
+                  r.requests,
+                  compact(r.input_tokens),
+                  compact(r.output_tokens),
+                  <Typography.Text bold>{compact(r.input_tokens + r.output_tokens)}</Typography.Text>,
+                  compact(r.cache_read_tokens),
+                  r.users,
+                  r.errors,
+                  when(r.last_request),
+                ])}
+              />
+            )}
+          </Loaded>
+        </Section>
 
         <Section title="Job">
           <Loaded load={status}>

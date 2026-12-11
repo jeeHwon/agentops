@@ -30,12 +30,14 @@ import {
   type Me,
   type OwnerChange,
   type Page,
+  type TraceLink,
+  type AgentUsage,
   type Version,
 } from '../api';
 import { EVENT, GATE_STATUS, KIND, LEVEL, RUN_STATUS, VERSION_STATUS, when } from '../format';
 import { useLoad } from '../load';
 import { go } from '../router';
-import { SimpleTable, StatusTag } from '../ui';
+import { compact, SimpleTable, Stat, StatusTag } from '../ui';
 import { AgentAction } from './AgentActions';
 
 const enc = encodeURIComponent;
@@ -59,6 +61,8 @@ export function AgentDetailPage({ id, me, action, target }: { id: string; me: Me
   const noCode = useLoad(() => get<{ folder_url?: string | null; dev_url?: string | null; prod_url?: string | null; prod_workspace?: string | null }>(`/no-code/agents/${enc(id)}`).catch(() => null), [id]);
   const devApp = useLoad(() => get<{ app_name?: string | null; app_url?: string | null }>(`/agents/${enc(id)}/dev-app`).catch(() => null), [id]);
   const { addSnack } = useSnackBar();
+  const traceLinks = useLoad(() => get<TraceLink[]>(`/agents/${enc(id)}/traces`).catch(() => []), [id]);
+  const usage = useLoad(() => get<AgentUsage>(`/agents/${enc(id)}/usage?days=30`), [id]);
 
   if (agent.error) {
     return (
@@ -244,7 +248,7 @@ export function AgentDetailPage({ id, me, action, target }: { id: string; me: Me
       {notices}
       {a?.description && <Typography.Paragraph>{a.description}</Typography.Paragraph>}
       {lifecycle.length > 0 && (
-        <Stepper steps={lifecycle} currentStepIndex={currentStep === -1 ? lifecycle.length - 1 : currentStep} localizeStepNumber={(i) => `${i + 1}`} />
+        <Stepper steps={lifecycle} currentStepIndex={currentStep === -1 ? lifecycle.length - 1 : currentStep} localizeStepNumber={(n) => String(n)} />
       )}
       <Tabs.Root componentId="aops.agent.tabs" defaultValue="versions">
         <Tabs.List>
@@ -252,6 +256,7 @@ export function AgentDetailPage({ id, me, action, target }: { id: string; me: Me
           <Tabs.Trigger value="evaluations">평가</Tabs.Trigger>
           <Tabs.Trigger value="gates">배포 요청</Tabs.Trigger>
           <Tabs.Trigger value="deploys">배포</Tabs.Trigger>
+          <Tabs.Trigger value="usage">사용량</Tabs.Trigger>
           <Tabs.Trigger value="events">이력</Tabs.Trigger>
         </Tabs.List>
         <Tabs.Content value="versions">
@@ -341,6 +346,45 @@ export function AgentDetailPage({ id, me, action, target }: { id: string; me: Me
             )}
           />
         </Tabs.Content>
+        <Tabs.Content value="usage">
+          {usage.error ? (
+            <Typography.Text color="secondary">{usage.error}</Typography.Text>
+          ) : !usage.data ? (
+            <TableSkeleton lines={4} />
+          ) : (
+            <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-4)' }}>
+              <Typography.Text color="secondary">
+                최근 {usage.data.days}일, 중앙 트레이스 기준 (수집 주기만큼 늦음)
+                {usage.data.totals.without_tokens > 0 ? ` · 토큰 기록이 없는 요청 ${usage.data.totals.without_tokens}건` : ''}
+              </Typography.Text>
+              <div css={{ display: 'flex', gap: 'var(--db-space-3)', flexWrap: 'wrap' }}>
+                {(() => {
+                  const t = usage.data.totals;
+                  const total = t.input_tokens + t.output_tokens;
+                  return (
+                    <>
+                      <Stat label="총 토큰" value={compact(total)} title={`${total.toLocaleString()}`} />
+                      <Stat label="입력" value={compact(t.input_tokens)} title={`${t.input_tokens.toLocaleString()}`} />
+                      <Stat label="출력" value={compact(t.output_tokens)} title={`${t.output_tokens.toLocaleString()}`} />
+                      <Stat label="요청" value={compact(t.requests)} />
+                      <Stat label="요청당 토큰" value={t.requests ? compact(total / t.requests) : '–'} />
+                      <Stat label="캐시 비율" value={t.input_tokens ? `${Math.round((t.cache_read_tokens / t.input_tokens) * 100)}%` : '–'} />
+                      <Stat label="사용자" value={t.users} />
+                      <Stat label="오류" value={t.errors} />
+                      <Stat label="응답 p50 · p90" value={t.p50_ms != null ? `${(t.p50_ms / 1000).toFixed(1)}s · ${((t.p90_ms || 0) / 1000).toFixed(1)}s` : '–'} />
+                    </>
+                  );
+                })()}
+              </div>
+              <SimpleTable
+                id="aops.agent.usage-daily"
+                heads={['날짜', '환경', '요청', '입력', '출력', '캐시 읽기', '오류']}
+                empty="아직 모은 트레이스가 없습니다. 코드 기반 에이전트가 운영·개발 앱에서 요청을 받으면 쌓입니다."
+                rows={usage.data.daily.map((d) => [d.day, d.env === 'prod' ? '운영' : d.env === 'dev' ? '개발' : d.env, d.requests, compact(d.input_tokens), compact(d.output_tokens), compact(d.cache_read_tokens), d.errors])}
+              />
+            </div>
+          )}
+        </Tabs.Content>
         <Tabs.Content value="events">
           <TabBody
             load={events}
@@ -386,6 +430,7 @@ export function AgentDetailPage({ id, me, action, target }: { id: string; me: Me
         const links: [string, string | null | undefined][] = nc
           ? [['개발용 Genie', nc.dev_url], ['운영용 Genie', nc.prod_url], ['폴더', nc.folder_url]]
           : [['폴더', folder.data?.folder_url], ['편집기', folder.data?.open_url], ['개발 앱', devApp.data?.app_url], ['운영 앱', prodApp]];
+        for (const t of traceLinks.data || []) links.push([t.env === 'prod' ? '트레이스 (운영)' : '트레이스 (개발)', t.url]);
         const shown = links.filter(([, url]) => url);
         return shown.length > 0 && (
           <KeyValueListItem label="열기">

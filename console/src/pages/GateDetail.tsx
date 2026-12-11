@@ -149,7 +149,7 @@ export function GateDetailPage({ id, me }: { id: string; me: Me | null }): JSX.E
 
   const sections = (
     <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-6)' }}>
-      <Stepper steps={steps} currentStepIndex={current} localizeStepNumber={(i) => `${i + 1}`} />
+      <Stepper steps={steps} currentStepIndex={current} localizeStepNumber={(n) => String(n)} />
       {g.decision === 'rejected' && g.decision_reason && (
         <Alert componentId="aops.gate.rejected" type="error" closable={false} message="반려되었습니다" description={g.decision_reason} />
       )}
