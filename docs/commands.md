@@ -377,7 +377,7 @@ aops monitor [--me | --all] [--watch] [--web]
 aops monitor dashboard
 ```
 
-**지금:** CLI는 아직 없습니다. console [운영 현황]과 API가 됩니다: `GET /api/v1/monitor/status`(평가·배포·수집·무결성 Job의 마지막 실행, 한 시간 넘게 멈춘 요청), `GET /monitor/integrity`(에이전트마다 마지막 무결성 점검), `GET /monitor/dev-apps`(개발 앱 목록), `POST /monitor/dashboard`(관리자: 중앙 트레이스·레지스트리·`system.billing.usage`로 사용량 대시보드). 수집 Job `aops-collect`(설정의 주기, 기본 60분)는 운영 트레이스를 `aops_traces`로 모으고, 무결성 Job `aops-integrity`(매일)는 운영 자원이 승인된 버전 그대로인지 봅니다. 둘 다 처음 운영 반영이 승인될 때 서버가 만듭니다.
+**지금:** CLI는 아직 없습니다. console [운영 현황]과 API가 됩니다: `GET /api/v1/monitor/status`(평가·배포·수집·무결성 Job의 마지막 실행, 한 시간 넘게 멈춘 요청), `GET /monitor/integrity`(에이전트마다 마지막 무결성 점검), `GET /monitor/dev-apps`(개발 앱 목록), `GET /monitor/usage?scope=me|all`(에이전트·환경별 요청·입력·출력·캐시 토큰·사용자·오류, 최근 `days`일. `all`은 관리자와 트레이스 읽기 그룹), `GET /agents/{id}/usage`(한 에이전트의 토큰·지연·오류와 날짜별), `GET /agents/{id}/traces`(트레이스가 쌓이는 실험과 그 트레이스 화면 주소), `POST /monitor/dashboard`(관리자: 사용량 대시보드를 만들거나 같은 주소로 고쳐 게시. 토큰 사용량 페이지와 지연·오류·비용 페이지, 기간·에이전트·담당자·프로젝트·환경 필터). 토큰은 트레이스의 `mlflow.trace.tokenUsage`(LLM 스팬의 합)에서 입력·출력·캐시 읽기를 모으고, 합계는 입력+출력입니다. 수집 Job `aops-collect`(설정의 주기, 기본 60분)는 운영 트레이스를 `aops_traces`로 모으고, 무결성 Job `aops-integrity`(매일)는 운영 자원이 승인된 버전 그대로인지 봅니다. 둘 다 처음 운영 반영이 승인될 때 서버가 만듭니다.
 
 (설계) 개인 사용자와 관리자가 사용량·예산과 운영 중인 에이전트를 한곳에서 봅니다. 주 화면은 console의 모니터 화면이 되고(`--web`, 지금은 없음), CLI는 같은 데이터를 표로 보여 줍니다(`--watch`로 주기 갱신).
 

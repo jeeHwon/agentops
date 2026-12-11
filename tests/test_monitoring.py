@@ -65,5 +65,34 @@ def test_a_production_genie_and_app_that_match_are_ok():
 def test_the_dashboard_reads_the_central_traces():
     spec = monitoring.dashboard_spec("c.s")
     names = [d["name"] for d in spec["datasets"]]
-    assert names == ["daily", "cost", "evals", "integrity"] and "c.s.aops_traces" in spec["datasets"][0]["queryLines"][0]
-    assert {w["widget"]["queries"][0]["query"]["datasetName"] for w in spec["pages"][0]["layout"]} == set(names)
+    assert names == ["usage", "by_agent", "cost", "evals", "integrity"] and "c.s.aops_traces" in spec["datasets"][0]["queryLines"][0]
+    pages = {p["name"]: p for p in spec["pages"]}
+    assert pages["filters"]["pageType"] == "PAGE_TYPE_GLOBAL_FILTERS" and all(p["layoutVersion"] == "GRID_V1" for p in spec["pages"])
+    used = {w["widget"]["queries"][0]["query"]["datasetName"] for p in spec["pages"] for w in p["layout"] if "queries" in w["widget"]}
+    assert used == set(names)
+    # every widget's encoded fields are fields of its query (the dashboard draws nothing otherwise)
+    for page in spec["pages"]:
+        for item in page["layout"]:
+            widget = item["widget"]
+            if "queries" not in widget or widget["spec"]["widgetType"].startswith("filter"):
+                continue
+            names_in_query = {f["name"] for f in widget["queries"][0]["query"]["fields"]}
+            text = str(widget["spec"]["encodings"])
+            assert all(n in names_in_query for n in __import__("re").findall(r"'fieldName': '([^']+)'", text)), widget["name"]
+    # every row of a page fills the 12 columns
+    for page in spec["pages"]:
+        rows: dict[int, int] = {}
+        for item in page["layout"]:
+            rows[item["position"]["y"]] = rows.get(item["position"]["y"], 0) + item["position"]["width"]
+        assert all(w == 12 for w in rows.values()), (page["name"], rows)
+
+
+def test_trace_tokens_come_from_the_mlflow_token_usage():
+    from aops.dbx import traces
+
+    meta = {"mlflow.trace.tokenUsage": '{"input_tokens": 13503, "output_tokens": 146, "total_tokens": 1432, "cache_read_input_tokens": 100}'}
+    assert traces.tokens_of(meta) == {"input_tokens": 13503, "output_tokens": 146, "cache_read_tokens": 100}
+    assert traces.tokens_of({}) == {"input_tokens": None, "output_tokens": None, "cache_read_tokens": None}
+    row = traces.row_of({"request_id": "tr-1", "timestamp_ms": 1, "request_metadata": [{"key": k, "value": v} for k, v in meta.items()]},
+                        {"agent_id": "a", "env": "prod"}, {})
+    assert row["input_tokens"] == 13503 and row["output_tokens"] == 146

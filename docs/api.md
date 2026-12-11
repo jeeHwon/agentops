@@ -83,7 +83,7 @@
 
 | 명령 | API |
 | --- | --- |
-| `aops monitor` | `GET /api/v1/monitor/usage`<br>`GET /api/v1/monitor/budgets`<br>`GET /api/v1/monitor/costs`<br>`GET /api/v1/monitor/agents`<br>`GET /api/v1/monitor/quality`<br>`GET /api/v1/monitor/guardrails`<br>`GET /api/v1/monitor/status`<br>`GET /api/v1/monitor/integrity`<br>`GET /api/v1/monitor/dev-apps` |
+| `aops monitor` | `GET /api/v1/agents/{agent_id}/usage`<br>`GET /api/v1/monitor/usage`<br>`GET /api/v1/monitor/budgets`<br>`GET /api/v1/monitor/costs`<br>`GET /api/v1/monitor/agents`<br>`GET /api/v1/monitor/quality`<br>`GET /api/v1/monitor/guardrails`<br>`GET /api/v1/monitor/status`<br>`GET /api/v1/monitor/integrity`<br>`GET /api/v1/monitor/dev-apps` |
 | `aops monitor dashboard` | `POST /api/v1/monitor/dashboard` |
 | `aops monitor --web` | 없음: console 화면을 브라우저로 여는 일이다 |
 | `aops doctor` | `GET /api/v1/doctor` |
@@ -132,6 +132,7 @@
 | `GET /api/v1/release-gates/{gate_id}` | 배포 요청 보기 (평가·승인 진행, 리포트) | console 배포 요청·승인 |
 | `POST /api/v1/approvals/external` | 외부 결재 결과 받기 (확장용) |  |
 | `GET /api/v1/agents/{agent_id}` | 에이전트 보기 | console 레지스트리 |
+| `GET /api/v1/agents/{agent_id}/traces` | 트레이스가 쌓이는 실험 | console 에이전트 |
 | `GET /api/v1/agents/{agent_id}/versions` | 버전 목록 | console 레지스트리 |
 | `GET /api/v1/agents/{agent_id}/versions/{version}` | 버전 보기 (스킬 포함) | console 레지스트리 |
 | `GET /api/v1/agents/{agent_id}/deployments` | 배포 이력 | console 운영 지정 이력 |

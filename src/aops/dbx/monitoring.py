@@ -154,7 +154,9 @@ class MonitoringMixin:
     # ── dashboard ───────────────────────────────────────────────────────────
 
     def create_dashboard(self, caller: Any, parent: str | None = None) -> dict[str, Any]:
-        """The usage dashboard (AI/BI) on the central traces, the registry and system.billing.usage."""
+        """The usage dashboard (AI/BI) on the central traces, the registry and system.billing.usage. One per
+        installation: made the first time, brought up to date after (same address), and published so the
+        trace readers' group can open it."""
         from databricks.sdk.service.dashboards import Dashboard
 
         from .service import is_admin
@@ -163,40 +165,201 @@ class MonitoringMixin:
             from .base import ServiceError
 
             raise ServiceError(403, "not_admin", "사용량 대시보드는 관리자가 만듭니다", "aops monitor dashboard")
-        spec = dashboard_spec(self.config.registry)
-        made = self.w.lakeview.create(Dashboard(display_name="aops 운영 현황", serialized_dashboard=json.dumps(spec, ensure_ascii=False),
-                                                warehouse_id=self.config.warehouse_id, parent_path=parent or "/Workspace/aops"))
-        return {"dashboard_id": made.dashboard_id, "url": f"{self.w.config.host.rstrip('/')}/dashboardsv3/{made.dashboard_id}"}
+        from databricks.sdk.errors import PermissionDenied
+
+        # /Workspace/aops when the aops service principal may write there (a workspace admin), else its own home
+        home = f"/Workspace/Users/{self.w.current_user.me().user_name}/aops"
+        places = [parent] if parent else ["/Workspace/aops", home]
+        spec = json.dumps(dashboard_spec(self.config.registry), ensure_ascii=False)
+        found = None
+        for place in places:  # the dashboard is a workspace file <place>/<name>.lvdash.json; its resource id is the dashboard id
+            try:
+                found = self.w.workspace.get_status(f"{place}/{DASHBOARD_NAME}.lvdash.json").resource_id
+                break
+            except Exception:
+                continue
+        if found:
+            made = self.w.lakeview.update(found, Dashboard(display_name=DASHBOARD_NAME, serialized_dashboard=spec,
+                                                           warehouse_id=self.config.warehouse_id))
+        else:
+            made = None
+            for place in places:
+                try:
+                    self.w.workspace.mkdirs(place)
+                    made = self.w.lakeview.create(Dashboard(display_name=DASHBOARD_NAME, serialized_dashboard=spec,
+                                                            warehouse_id=self.config.warehouse_id, parent_path=place))
+                    break
+                except PermissionDenied:
+                    if place == places[-1]:
+                        raise
+        self.w.lakeview.publish(made.dashboard_id, embed_credentials=True, warehouse_id=self.config.warehouse_id)
+        readers = (self.settings().get("trace") or {}).get("readers")  # type: ignore[attr-defined]
+        if readers:  # the people who read the central traces read the dashboard (as the aops service principal)
+            try:
+                from databricks.sdk.service.iam import AccessControlRequest, PermissionLevel
+
+                self.w.permissions.update("dashboards", made.dashboard_id, access_control_list=[
+                    AccessControlRequest(group_name=readers, permission_level=PermissionLevel.CAN_RUN)])
+            except Exception:
+                pass
+        return {"dashboard_id": made.dashboard_id, "url": f"{self.w.config.host.rstrip('/')}/dashboardsv3/{made.dashboard_id}/published"}
+
+
+DASHBOARD_NAME = "aops 사용량"
 
 
 def dashboard_spec(registry: str) -> dict[str, Any]:
-    """Datasets and one page: use, latency and errors per project and agent; cost of the agent apps; evaluations."""
-    traces = f"{registry}.aops_traces"
+    """Token use first (benchmarked on the AI Gateway usage dashboard and the MLflow experiment overview: tokens in,
+    out and cached, requests, tokens per request, per agent and person over time), then latency, errors and cost."""
+    traces, agents = f"{registry}.aops_traces", f"{registry}.agents"
+    usage = (f"SELECT t.trace_id, t.request_time, CAST(t.request_time AS DATE) AS day, t.agent_id, coalesce(a.name, t.agent_id) AS agent, "
+             f"coalesce(a.owner, '-') AS owner, coalesce(t.project_id, '(개인용)') AS project, "
+             f"CASE t.env WHEN 'prod' THEN '운영' WHEN 'dev' THEN '개발' ELSE t.env END AS env, "
+             f"CASE coalesce(a.build_type, t.build_type) WHEN 'skill' THEN '스킬 기반' WHEN 'code' THEN '코드 기반' WHEN 'no_code' THEN '노코드' "
+             f"ELSE '-' END AS kind, coalesce(t.user, '(기록 없음)') AS user, coalesce(t.input_tokens, 0) AS input_tokens, "
+             f"coalesce(t.output_tokens, 0) AS output_tokens, coalesce(t.cache_read_tokens, 0) AS cache_read_tokens, "
+             f"coalesce(t.input_tokens, 0) + coalesce(t.output_tokens, 0) AS total_tokens, t.execution_ms / 1000.0 AS latency_s, "
+             f"CASE WHEN t.status = 'ERROR' THEN 1 ELSE 0 END AS is_error "
+             f"FROM {traces} t LEFT JOIN {agents} a ON a.agent_id = t.agent_id ")
     datasets = [
-        ("daily", "일별 사용", f"SELECT date_trunc('DAY', request_time) AS day, coalesce(project_id, '(개인)') AS project, agent_id, "
-                             f"count(*) AS traces, sum(CASE WHEN status = 'ERROR' THEN 1 ELSE 0 END) AS errors, "
-                             f"percentile(execution_ms, 0.5) AS p50_ms, percentile(execution_ms, 0.9) AS p90_ms, count(DISTINCT user) AS users "
-                             f"FROM {traces} WHERE env = 'prod' GROUP BY ALL"),
-        ("cost", "에이전트 앱 비용", "SELECT date_trunc('DAY', usage_date) AS day, usage_metadata.app_name AS app, sum(usage_quantity) AS dbus "
-                                  "FROM system.billing.usage WHERE usage_metadata.app_name LIKE 'agent-bricks-%' GROUP BY ALL"),
-        ("evals", "평가 결과", f"SELECT agent_id, status, count(*) AS runs, max(ended_at) AS last FROM {registry}.validation_runs GROUP BY ALL"),
-        ("integrity", "무결성 점검", f"SELECT agent_id, version, status, checked_at FROM {registry}.integrity_checks "
-                                  "QUALIFY row_number() OVER (PARTITION BY agent_id ORDER BY checked_at DESC) = 1"),
+        {"name": "usage", "displayName": "트레이스 (토큰·지연·오류)", "queryLines": [usage], "columns": [
+            {"displayName": "요청당 토큰", "description": "입력+출력 토큰 / 요청", "expression": "SUM(`total_tokens`) / COUNT(`trace_id`)"},
+            {"displayName": "캐시 비율", "description": "입력 토큰 중 캐시에서 읽은 비율", "expression": "SUM(`cache_read_tokens`) / NULLIF(SUM(`input_tokens`), 0)"},
+            {"displayName": "오류율", "description": "오류로 끝난 요청의 비율", "expression": "SUM(`is_error`) / COUNT(`trace_id`)"},
+        ]},
+        {"name": "by_agent", "displayName": "에이전트별 (전체 기간)", "queryLines": [
+            f"SELECT agent, owner, project, env, count(*) AS requests, sum(input_tokens) AS input_tokens, sum(output_tokens) AS output_tokens, "
+            f"sum(cache_read_tokens) AS cache_read_tokens, sum(total_tokens) AS total_tokens, "
+            f"round(sum(total_tokens) / count(*)) AS tokens_per_request, count(DISTINCT user) AS users, sum(is_error) AS errors, "
+            f"round(percentile(latency_s, 0.5), 1) AS p50_s, round(percentile(latency_s, 0.9), 1) AS p90_s, max(request_time) AS last_request "
+            f"FROM ({usage}) GROUP BY ALL ORDER BY total_tokens DESC "]},
+        {"name": "cost", "displayName": "에이전트 앱 비용", "queryLines": [
+            # the apps of aops agents only (production agent-bricks-<ID>, dev agent-bricks-<ID>-dev), not every agent-bricks-* app
+            f"SELECT u.usage_date AS day, u.usage_metadata.app_name AS app, a.agent_id, sum(u.usage_quantity) AS dbus FROM system.billing.usage u "
+            f"JOIN {agents} a ON u.usage_metadata.app_name IN (concat('agent-bricks-', a.agent_id), concat('agent-bricks-', a.agent_id, '-dev')) "
+            "GROUP BY ALL "]},
+        {"name": "evals", "displayName": "평가 결과", "queryLines": [
+            f"SELECT agent_id, status, count(*) AS runs, max(ended_at) AS last FROM {registry}.validation_runs GROUP BY ALL ORDER BY last DESC "]},
+        {"name": "integrity", "displayName": "무결성 점검", "queryLines": [
+            f"SELECT agent_id, version, status, checked_at FROM {registry}.integrity_checks "
+            "QUALIFY row_number() OVER (PARTITION BY agent_id ORDER BY checked_at DESC) = 1 "]},
     ]
+    compact = {"type": "number", "abbreviation": "compact", "decimalPlaces": {"type": "max", "places": 1}}
 
-    def table(name: str, dataset: str, columns: list[str], x: int, y: int, w: int = 6, h: int = 6) -> dict[str, Any]:
+    def field(name: str, expression: str) -> dict[str, str]:
+        return {"name": name, "expression": expression}
+
+    def widget(name: str, dataset: str, fields: list[dict[str, str]], spec: dict[str, Any], x: int, y: int, w: int, h: int,
+               disaggregated: bool = False) -> dict[str, Any]:
         return {"widget": {"name": name, "queries": [{"name": "main_query", "query": {
-            "datasetName": dataset, "fields": [{"name": c, "expression": f"`{c}`"} for c in columns], "disaggregated": True}}],
-            "spec": {"version": 1, "widgetType": "table", "encodings": {"columns": [{"fieldName": c, "displayName": c} for c in columns]}}},
+            "datasetName": dataset, "fields": fields, "disaggregated": disaggregated}}], "spec": spec},
             "position": {"x": x, "y": y, "width": w, "height": h}}
 
-    return {
-        "datasets": [{"name": n, "displayName": d, "queryLines": [q]} for n, d, q in datasets],
-        "pages": [{"name": "overview", "displayName": "운영 현황", "layout": [
-            table("use", "daily", ["day", "project", "agent_id", "traces", "errors", "p50_ms", "p90_ms", "users"], 0, 0, 12, 8),
-            table("cost", "cost", ["day", "app", "dbus"], 0, 8),
-            table("evals", "evals", ["agent_id", "status", "runs", "last"], 6, 8),
-            table("integrity", "integrity", ["agent_id", "version", "status", "checked_at"], 0, 14, 12, 6),
-        ]}],
-    }
+    def counter(name: str, title: str, value: dict[str, str], x: int, fmt: dict[str, Any] | None = None, spark: bool = True) -> dict[str, Any]:
+        fields = [value] + ([field("daily(day)", 'DATE_TRUNC("DAY", `day`)')] if spark else [])
+        encodings: dict[str, Any] = {"value": {"fieldName": value["name"], "displayName": title, **({"format": fmt} if fmt else {})}}
+        if spark:
+            encodings["period"] = {"fieldName": "daily(day)"}
+        return widget(name, "usage", fields, {"version": 2, "widgetType": "counter", "encodings": encodings,
+                                              "frame": {"showTitle": True, "title": title}}, x % 12, 2 + (x // 12) * 3, 4, 3)
 
+    def text(name: str, lines: list[str], y: int, h: int = 1) -> dict[str, Any]:
+        return {"widget": {"name": name, "multilineTextboxSpec": {"lines": lines}}, "position": {"x": 0, "y": y, "width": 12, "height": h}}
+
+    def table(name: str, title: str, dataset: str, columns: list[tuple[str, str]], x: int, y: int, w: int, h: int) -> dict[str, Any]:
+        return widget(name, dataset, [field(c, f"`{c}`") for c, _ in columns], {
+            "version": 2, "widgetType": "table", "encodings": {"columns": [{"fieldName": c, "displayName": d} for c, d in columns]},
+            "frame": {"showTitle": True, "title": title}}, x, y, w, h, disaggregated=True)
+
+    daily = field("daily(day)", 'DATE_TRUNC("DAY", `day`)')
+    tokens_page = [
+        text("title", ["## 에이전트 토큰 사용량\n", "\n", "중앙 트레이스(aops_traces)에서. 수집 Job의 주기만큼 늦습니다. 위의 필터로 에이전트·담당자·기간을 고릅니다."], 0, 2),
+        counter("total-tokens", "총 토큰", field("sum(total_tokens)", "SUM(`total_tokens`)"), 0, compact),
+        counter("input-tokens", "입력 토큰", field("sum(input_tokens)", "SUM(`input_tokens`)"), 4, compact),
+        counter("output-tokens", "출력 토큰", field("sum(output_tokens)", "SUM(`output_tokens`)"), 8, compact),
+        counter("requests", "요청", field("count(trace_id)", "COUNT(`trace_id`)"), 12, compact),
+        counter("tokens-per-request", "요청당 토큰", field("measure(요청당 토큰)", "MEASURE(`요청당 토큰`)"), 16,
+                {"type": "number-plain", "abbreviation": "compact", "decimalPlaces": {"type": "max", "places": 1}}, spark=False),
+        counter("cache-ratio", "캐시 비율", field("measure(캐시 비율)", "MEASURE(`캐시 비율`)"), 20,
+                {"type": "number-percent", "decimalPlaces": {"type": "max", "places": 1}}, spark=False),
+        widget("daily-tokens", "usage", [daily, field("sum(input_tokens)", "SUM(`input_tokens`)"), field("sum(output_tokens)", "SUM(`output_tokens`)")], {
+            "version": 3, "widgetType": "line", "encodings": {
+                "x": {"fieldName": "daily(day)", "scale": {"type": "temporal"}, "displayName": "날짜"},
+                "y": {"scale": {"type": "quantitative"}, "format": compact, "fields": [
+                    {"fieldName": "sum(input_tokens)", "displayName": "입력 토큰"}, {"fieldName": "sum(output_tokens)", "displayName": "출력 토큰"}]}},
+            "frame": {"showTitle": True, "title": "일별 토큰"}}, 0, 8, 6, 6),
+        widget("tokens-by-agent", "usage", [field("agent", "`agent`"), field("sum(total_tokens)", "SUM(`total_tokens`)")], {
+            "version": 3, "widgetType": "bar", "encodings": {
+                "x": {"fieldName": "sum(total_tokens)", "scale": {"type": "quantitative"}, "displayName": "토큰", "format": compact},
+                "y": {"fieldName": "agent", "scale": {"type": "categorical"}, "displayName": "에이전트"}},
+            "frame": {"showTitle": True, "title": "에이전트별 토큰"}}, 6, 8, 6, 6),
+        widget("daily-requests", "usage", [daily, field("env", "`env`"), field("count(trace_id)", "COUNT(`trace_id`)")], {
+            "version": 3, "widgetType": "bar", "encodings": {
+                "x": {"fieldName": "daily(day)", "scale": {"type": "temporal"}, "displayName": "날짜"},
+                "y": {"fieldName": "count(trace_id)", "scale": {"type": "quantitative"}, "displayName": "요청"},
+                "color": {"fieldName": "env", "scale": {"type": "categorical"}, "displayName": "환경"}},
+            "frame": {"showTitle": True, "title": "일별 요청 (운영·개발)"}}, 0, 14, 6, 6),
+        widget("tokens-by-user", "usage", [field("user", "`user`"), field("sum(total_tokens)", "SUM(`total_tokens`)")], {
+            "version": 3, "widgetType": "bar", "encodings": {
+                "x": {"fieldName": "sum(total_tokens)", "scale": {"type": "quantitative"}, "displayName": "토큰", "format": compact},
+                "y": {"fieldName": "user", "scale": {"type": "categorical"}, "displayName": "사용자"}},
+            "frame": {"showTitle": True, "title": "사용자별 토큰"}}, 6, 14, 6, 6),
+        table("agents-table", "에이전트별 상세 (전체 기간, 에이전트·담당자·프로젝트·환경 필터)", "by_agent", [
+            ("agent", "에이전트"), ("owner", "담당자"), ("project", "프로젝트"), ("env", "환경"), ("requests", "요청"),
+            ("input_tokens", "입력"), ("output_tokens", "출력"), ("cache_read_tokens", "캐시 읽기"), ("total_tokens", "합계"),
+            ("tokens_per_request", "요청당"), ("users", "사용자"), ("errors", "오류"), ("p50_s", "p50 (초)"), ("p90_s", "p90 (초)"),
+            ("last_request", "마지막 요청")], 0, 20, 12, 7),
+    ]
+    ops_page = [
+        widget("daily-latency", "usage", [daily, field("avg(latency_s)", "AVG(`latency_s`)"), field("max(latency_s)", "MAX(`latency_s`)")], {
+            "version": 3, "widgetType": "line", "encodings": {
+                "x": {"fieldName": "daily(day)", "scale": {"type": "temporal"}, "displayName": "날짜"},
+                "y": {"scale": {"type": "quantitative"}, "fields": [
+                    {"fieldName": "avg(latency_s)", "displayName": "평균 (초)"}, {"fieldName": "max(latency_s)", "displayName": "최대 (초)"}]}},
+            "frame": {"showTitle": True, "title": "응답 시간"}}, 0, 0, 6, 6),
+        widget("daily-errors", "usage", [daily, field("sum(is_error)", "SUM(`is_error`)")], {
+            "version": 3, "widgetType": "bar", "encodings": {
+                "x": {"fieldName": "daily(day)", "scale": {"type": "temporal"}, "displayName": "날짜"},
+                "y": {"fieldName": "sum(is_error)", "scale": {"type": "quantitative"}, "displayName": "오류"}},
+            "frame": {"showTitle": True, "title": "일별 오류"}}, 6, 0, 6, 6),
+        widget("app-cost", "cost", [field("daily(day)", 'DATE_TRUNC("DAY", `day`)'), field("app", "`app`"), field("sum(dbus)", "SUM(`dbus`)")], {
+            "version": 3, "widgetType": "bar", "encodings": {
+                "x": {"fieldName": "daily(day)", "scale": {"type": "temporal"}, "displayName": "날짜"},
+                "y": {"fieldName": "sum(dbus)", "scale": {"type": "quantitative"}, "displayName": "DBU"},
+                "color": {"fieldName": "app", "scale": {"type": "categorical"}, "displayName": "앱"}},
+            "frame": {"showTitle": True, "title": "에이전트 앱 비용 (DBU)"}}, 0, 6, 12, 6),
+        table("evals", "평가 결과", "evals", [("agent_id", "에이전트"), ("status", "결과"), ("runs", "횟수"), ("last", "마지막")], 0, 12, 6, 6),
+        table("integrity", "무결성 점검", "integrity", [("agent_id", "에이전트"), ("version", "버전"), ("status", "결과"), ("checked_at", "점검")], 6, 12, 6, 6),
+    ]
+
+    def pick(name: str, title: str, column: str, kind: str = "filter-multi-select") -> dict[str, Any]:
+        sets = ["usage"] + ([] if column == "day" else ["by_agent"])
+        return {"widget": {"name": name, "queries": [{"name": f"{d}_{column}", "query": {
+            "datasetName": d, "fields": [field(column, f"`{column}`")], "disaggregated": False}} for d in sets],
+            "spec": {"version": 2, "widgetType": kind, "encodings": {"fields": [
+                {"fieldName": column, "displayName": title, "queryName": f"{d}_{column}"} for d in sets]},
+                "frame": {"showTitle": True, "title": title}}}}
+
+    filters = [pick("filter-day", "기간", "day", "filter-date-range-picker"), pick("filter-agent", "에이전트", "agent"),
+               pick("filter-owner", "담당자", "owner"), pick("filter-project", "프로젝트", "project"), pick("filter-env", "환경", "env")]
+    x = 0
+    for i, f in enumerate(filters):  # one row: the date range wider, the rest two columns each
+        f["position"] = {"x": x, "y": 0, "width": 4 if i == 0 else 2, "height": 2}
+        x += f["position"]["width"]
+
+    return {
+        "datasets": datasets,
+        "pages": [
+            {"name": "tokens", "displayName": "토큰 사용량", "pageType": "PAGE_TYPE_CANVAS", "layoutVersion": "GRID_V1", "layout": tokens_page},
+            {"name": "operations", "displayName": "지연·오류·비용", "pageType": "PAGE_TYPE_CANVAS", "layoutVersion": "GRID_V1", "layout": ops_page},
+            {"name": "filters", "displayName": "필터", "pageType": "PAGE_TYPE_GLOBAL_FILTERS", "layoutVersion": "GRID_V1", "layout": filters},
+        ],
+        "uiSettings": {"theme": {
+            "canvasBackgroundColor": {"light": "#F7F7F7", "dark": "#1F272D"},
+            "widgetBackgroundColor": {"light": "#FFFFFF", "dark": "#11171C"},
+            "widgetBorderColor": {"light": "#FFFFFF", "dark": "#11171C"},
+            "fontColor": {"light": "#11171C", "dark": "#E8ECF0"},
+            "selectionColor": {"light": "#2272B4", "dark": "#8ACAFF"},
+            "visualizationColors": ["#2272B4", "#FF7E5C", "#4E9F8F", "#F2B93B", "#8E6CC0", "#6FA8DC", "#C96F9E"],
+            "widgetHeaderAlignment": "LEFT"}},
+    }

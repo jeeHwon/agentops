@@ -386,6 +386,71 @@ def get_agent(agent_id: str, request: Request) -> AgentStatus:
                           "collaborators": loads(agent.get("collaborators")) or []})
 
 
+class TraceLink(BaseModel):
+    env: Literal["prod", "dev"] = Field(description="prod(운영) | dev(개발 앱)")
+    experiment: str = Field(examples=["/Workspace/aops/projects/proj-hr/order-helper/traces"])
+    experiment_id: str | None = None
+    workspace: str | None = Field(None, description="실험이 있는 워크스페이스 (설정의 이름, 비면 서버의 것)")
+    url: str | None = Field(None, description="그 실험의 트레이스 화면 (실험을 아직 못 찾으면 비움)")
+
+
+@router.get("/agents/{agent_id}/traces", summary="트레이스가 쌓이는 실험", **command(None, DBX, screen="console 에이전트", note=(
+    "운영 반영과 개발 배포가 정한 실험(trace_sources). 코드 기반만 있다. 스킬은 쓰는 사람의 PC·Genie Code 세션에, 노코드는 Genie에 기록이 남는다")))
+def agent_traces(agent_id: str, request: Request) -> list[TraceLink]:
+    svc = service_for(None)
+    caller_of(request, svc)
+    return [TraceLink(**row) for row in svc.agent_trace_links(agent_id)]
+
+
+class UsageTotals(BaseModel):
+    requests: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = Field(0, description="입력 중 캐시에서 읽은 토큰")
+    users: int = 0
+    errors: int = 0
+    p50_ms: float | None = None
+    p90_ms: float | None = None
+    without_tokens: int = Field(0, description="토큰 기록이 없는 트레이스 (토큰을 모으기 전에 모은 것 등)")
+
+
+class UsageDay(BaseModel):
+    day: str = Field(examples=["2026-12-10"])
+    env: str = Field(examples=["prod"])
+    requests: int
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int = 0
+    errors: int = 0
+
+
+class AgentUsage(BaseModel):
+    agent_id: str
+    days: int
+    totals: UsageTotals
+    daily: list[UsageDay]
+
+
+def _ints(row: dict[str, Any]) -> dict[str, Any]:
+    return {k: (int(v) if isinstance(v, str) and v.lstrip("-").isdigit() else v) for k, v in row.items()}
+
+
+@router.get("/agents/{agent_id}/usage", summary="토큰 사용량 (중앙 트레이스)", **command("aops monitor", DBX, screen="console 에이전트", note=(
+    "중앙 트레이스(aops_traces)에서 이 에이전트의 요청·입력·출력·캐시 토큰·사용자·오류·지연을 최근 days일로 모은다. "
+    "담당자·협업자·관리자와 트레이스 읽기 그룹이 본다. 수집 Job의 주기만큼 늦다")))
+def agent_usage(agent_id: str, request: Request, days: int = Query(30, ge=1, le=365)) -> AgentUsage:
+    svc = service_for("aops monitor")
+    caller = caller_of(request, svc)
+    svc.check_usage_reader(caller, agent_id)
+    doc = svc.agent_usage(agent_id, days)
+    totals = {k: v for k, v in _ints(doc["totals"]).items() if v is not None}
+    for k in ("p50_ms", "p90_ms"):
+        if k in totals:
+            totals[k] = float(totals[k])
+    return AgentUsage(agent_id=agent_id, days=doc["days"], totals=UsageTotals(**totals),
+                      daily=[UsageDay(**{**_ints(r), "day": str(r["day"])}) for r in doc["daily"]])
+
+
 @router.get("/agents/{agent_id}/versions", summary="버전 목록", **command(None, DBX, screen="console 레지스트리"))
 def list_versions(agent_id: str, request: Request, status: VersionStatus | None = None, cursor: str | None = None) -> Page[AgentVersion]:
     svc = service_for(None)

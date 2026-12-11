@@ -178,3 +178,51 @@ export function prodWorkspaces(pol: Settings | null): string[] {
   }
   return names.filter((n) => (pol.workspaces?.[n].roles || []).map(role).includes('prod'));
 }
+
+export interface TraceLink {
+  env: 'prod' | 'dev';
+  experiment: string;
+  experiment_id?: string | null;
+  url?: string | null;
+}
+
+export interface UsageTotals {
+  requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  users: number;
+  errors: number;
+  p50_ms?: number | null;
+  p90_ms?: number | null;
+  without_tokens: number;
+}
+
+export interface UsageDay {
+  day: string;
+  env: string;
+  requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  errors: number;
+}
+
+export interface AgentUsage {
+  agent_id: string;
+  days: number;
+  totals: UsageTotals;
+  daily: UsageDay[];
+}
+
+export interface UsageRow {
+  key: string;
+  env?: string | null;
+  requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  users: number;
+  errors: number;
+  last_request?: string | null;
+}

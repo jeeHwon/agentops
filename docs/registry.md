@@ -94,7 +94,7 @@ aops의 규칙은 둘로 나뉩니다. **정책**은 프로젝트마다 다를 �
 | `validation_runs` · `eval_results` | 평가 실행(정책 버전, 단계별 결과, 승인자용 리포트, 프롬프트 버전과 해시)과 문항별 결과 |
 | `release_gates` · `approvals` | 배포 요청·보관 요청(`action`)과 판정, 승인 이력(채운 자리 `slot`) |
 | `deployments` · `agent_production` | 배포 결과(운영·개발)와 에이전트별 운영 버전 |
-| `trace_sources` · `aops_traces` | 트레이스가 쌓이는 실험과, 수집 Job이 모은 운영 트레이스의 중앙 사본 |
+| `trace_sources` · `aops_traces` | 트레이스가 쌓이는 실험과, 수집 Job이 모은 운영 트레이스의 중앙 사본(요청 시각·지연·상태·사용자와 입력·출력·캐시 토큰) |
 | `integrity_checks` | 무결성 점검 결과 |
 | `agent_version_git` | Git 사본(선택): 버전마다 커밋·태그 |
 | `agent_events` | 감사 이력 (추가만): 만들기, 등록, 평가, 배포 요청, 승인·반려·취소, 운영 반영, 되돌리기, 보관·보관 풀기, 협업자 변경, 담당자·승인자 변경, 프로젝트(키 `project:<ID>`), 정책 지정, 권한 주기, 가져오기, 개발 배포 |

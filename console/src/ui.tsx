@@ -1,4 +1,4 @@
-import { Alert, Empty, Table, TableCell, TableHeader, TableRow, TableSkeleton, Tag, type TagColors } from '@databricks/design-system';
+import { Alert, Empty, Table, TableCell, TableHeader, TableRow, TableSkeleton, Tag, type TagColors, Typography } from '@databricks/design-system';
 import type { ReactNode } from 'react';
 
 // Pieces every screen uses the same way.
@@ -46,8 +46,41 @@ export function Loaded<T>({ load, children }: { load: { data: T | null; error: s
   return <>{children(load.data)}</>;
 }
 
+// One margin on every screen: 24px from the content card. A page of our own pads itself (Page); a DuBois layout
+// (ListPageContent, DetailsPageContent) pads 8px inside, so it sits in a 16px frame (Framed).
 export function Page({ children }: { children: ReactNode }) {
-  return <div css={{ padding: 'var(--db-space-6) var(--db-space-8)', overflow: 'auto', height: '100%', boxSizing: 'border-box' }}>{children}</div>;
+  return <div css={{ padding: 'var(--db-space-6)', overflow: 'auto', height: '100%', boxSizing: 'border-box' }}>{children}</div>;
+}
+
+export function Framed({ children }: { children: ReactNode }) {
+  return (
+    <div css={{ padding: 'var(--db-space-4)', height: '100%', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+      {children}
+    </div>
+  );
 }
 
 export const enc = encodeURIComponent;
+
+/** 1.2K, 3.4M: token counts at a glance (the exact number is in the title). */
+export function compact(n: number | null | undefined): string {
+  if (n == null) return '–';
+  const abs = Math.abs(n);
+  if (abs >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
+  if (abs >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (abs >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+  return String(Math.round(n));
+}
+
+/** A number with its label, the way workspace overview pages show a KPI. */
+export function Stat({ label, value, title }: { label: string; value: ReactNode; title?: string }) {
+  return (
+    <div
+      title={title}
+      css={{ border: '1px solid var(--db-border-base)', borderRadius: 'var(--db-shape-container-small)', padding: 'var(--db-space-3) var(--db-space-4)', minWidth: 128 }}
+    >
+      <Typography.Text color="secondary">{label}</Typography.Text>
+      <div css={{ fontSize: 'var(--db-font-size-lg, 18px)', fontWeight: 600, marginTop: 'var(--db-space-1)' }}>{value}</div>
+    </div>
+  );
+}

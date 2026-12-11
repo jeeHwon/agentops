@@ -306,6 +306,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.projects (
 COMMENT '프로젝트: 조직용 에이전트를 묶는 가장 위 단위. 폴더 하나와 UC 스키마 하나'
 TBLPROPERTIES ('delta.feature.catalogManaged' = 'supported');
 
+ALTER TABLE __SCHEMA__.aops_traces ADD COLUMNS (input_tokens BIGINT COMMENT '입력 토큰 (mlflow.trace.tokenUsage, LLM 스팬의 합)', output_tokens BIGINT COMMENT '출력 토큰', cache_read_tokens BIGINT COMMENT '입력 중 캐시에서 읽은 토큰');
 ALTER TABLE __SCHEMA__.agent_versions ADD COLUMNS (note STRING COMMENT '등록 사유 (선택, 등록할 때 적음). Git 커밋 메시지의 제목에도 들어간다');
 -- 워크스페이스가 여럿일 때 (정책 workspaces): 개발용·운영용이 있는 곳. 비어 있으면 aops 서버의 워크스페이스
 ALTER TABLE __SCHEMA__.genie_agents ADD COLUMNS (dev_workspace STRING COMMENT '개발용 Genie·에이전트 폴더가 있는 워크스페이스 (정책의 이름, 비면 서버의 것)', prod_workspace STRING COMMENT '운영용 Genie가 있는 워크스페이스 (정책의 이름, 비면 서버의 것)');

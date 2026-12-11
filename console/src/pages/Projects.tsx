@@ -22,7 +22,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { api, ApiError, get, post, type Me } from '../api';
 import { useLoad } from '../load';
 import { go } from '../router';
-import { enc, Loaded, Page, SimpleTable } from '../ui';
+import { enc, Framed, Loaded, Page, SimpleTable } from '../ui';
 
 interface ProjectRow {
   project_id: string;
@@ -294,5 +294,5 @@ export function ProjectDetailPage({ id, me }: { id: string; me: Me | null }): JS
     </KeyValueList>
   );
 
-  return <DetailsPageContent pageHeader={header} sections={sections} metadata={metadata} />;
+  return <Framed><DetailsPageContent pageHeader={header} sections={sections} metadata={metadata} /></Framed>;
 }

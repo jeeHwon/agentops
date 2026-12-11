@@ -4,12 +4,10 @@ Every response carries `as_of`, the time of the newest source row, because the s
 (usage up to 1 hour, billing up to 12 hours).
 """
 
-from datetime import datetime
-from typing import Literal
+from datetime import datetime, timedelta, timezone
+from typing import Any, Literal
 
-from typing import Any
-
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
 from ..common import ALL, DBX, Link, command, todo
@@ -22,9 +20,14 @@ Scope = Literal["me", "all"]
 
 class UsageRow(BaseModel):
     key: str = Field(examples=["price-helper", "databricks-claude-sonnet-4-6", "dev@example.com"])
+    env: str | None = Field(None, examples=["prod"], description="group_by agent: prod(운영) | dev(개발 앱)")
     requests: int = Field(examples=[312])
     input_tokens: int = Field(examples=[1_204_000])
     output_tokens: int = Field(examples=[98_000])
+    cache_read_tokens: int = Field(0, description="입력 중 캐시에서 읽은 토큰")
+    users: int = 0
+    errors: int = 0
+    last_request: datetime | None = None
     mcp_calls: int = Field(0, examples=[41])
 
 
@@ -88,9 +91,26 @@ class DashboardCreate(BaseModel):
     name: str = Field("aops 운영 현황", examples=["aops 운영 현황"])
 
 
-@router.get("/monitor/usage", summary="사용량", **command("aops monitor", ALL, screen="console Monitor"))
-def usage(scope: Scope = "me", group_by: Literal["user", "agent", "model", "harness"] = "agent", since: datetime | None = None) -> UsageReport:
-    raise todo("aops monitor")
+@router.get("/monitor/usage", summary="토큰 사용량", **command("aops monitor", DBX, screen="console 운영 현황", note=(
+    "지금은 group_by=agent만: 중앙 트레이스(aops_traces)에서 에이전트·환경별 요청·토큰·사용자·오류를 최근 days일로 모은다. "
+    "scope=me는 내가 담당·협업하는 에이전트, all은 관리자와 트레이스 읽기 그룹")))
+def usage(request: Request, scope: Scope = "me", group_by: Literal["user", "agent", "model", "harness"] = "agent",
+          days: int = Query(30, ge=1, le=365)) -> UsageReport:
+    if group_by != "agent":
+        raise todo("aops monitor")
+    svc = service_for("aops monitor")
+    caller = caller_of(request, svc)
+    if scope == "all" and not svc.reads_all_usage(caller):
+        from ...dbx.service import ServiceError
+
+        raise ServiceError(403, "not_admin", "모든 에이전트의 사용량은 관리자와 트레이스 읽기 그룹이 봅니다", "aops monitor")
+    rows = svc.usage_by_agent(None if scope == "all" else svc.my_agent_ids(caller), days)
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    return UsageReport(scope=scope, group_by="agent", since=since, as_of=datetime.now(timezone.utc),
+                       rows=[UsageRow(key=r["agent_id"], env=r.get("env"), requests=int(r["requests"]), input_tokens=int(r["input_tokens"] or 0),
+                                      output_tokens=int(r["output_tokens"] or 0), cache_read_tokens=int(r["cache_read_tokens"] or 0),
+                                      users=int(r["users"] or 0), errors=int(r["errors"] or 0), last_request=r.get("last_request"))
+                             for r in rows])
 
 
 @router.get("/monitor/budgets", summary="예산 소진율", **command("aops monitor", DBX, screen="console Monitor"))
@@ -124,7 +144,7 @@ def guardrails(scope: Scope = "me", since: datetime | None = None) -> list[Guard
 def create_dashboard(body: DashboardCreate, request: Request) -> Link:
     svc = service_for("aops monitor dashboard")
     made = svc.create_dashboard(caller_of(request, svc))
-    return Link(url=made["url"], label="aops 운영 현황")
+    return Link(url=made["url"], label="aops 사용량")
 
 
 class MonitorStatus(BaseModel):
