@@ -21,7 +21,7 @@ import { GATE_STATUS, when } from '../format';
 import { useLoad } from '../load';
 import { go } from '../router';
 import { EvaluationReport, type Run } from '../report';
-import { enc, StatusTag } from '../ui';
+import { enc, Framed, StatusTag } from '../ui';
 
 interface GateDetail extends Gate {
   validation_policy_mode: string;
@@ -103,7 +103,7 @@ export function GateDetailPage({ id, me }: { id: string; me: Me | null }): JSX.E
     />
   );
 
-  if (!g) return <DetailsPageContent pageHeader={header} sections={<TableSkeleton lines={8} />} metadata={null} />;
+  if (!g) return <Framed><DetailsPageContent pageHeader={header} sections={<TableSkeleton lines={8} />} metadata={null} /></Framed>;
 
   const run = g.evaluation;
   const evalStatus = archive ? 'completed' : !run ? 'upcoming' : run.status === 'passed' ? 'completed' : ['failed', 'error', 'stale'].includes(run.status) ? 'error' : 'loading';
@@ -196,5 +196,5 @@ export function GateDetailPage({ id, me }: { id: string; me: Me | null }): JSX.E
     </KeyValueList>
   );
 
-  return <DetailsPageContent pageHeader={header} sections={sections} metadata={metadata} />;
+  return <Framed><DetailsPageContent pageHeader={header} sections={sections} metadata={metadata} /></Framed>;
 }

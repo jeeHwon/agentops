@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { get, type Gate, type Page } from '../api';
 import { GATE_STATUS, when } from '../format';
 import { useLoad } from '../load';
-import { enc, Loaded, SimpleTable, StatusTag } from '../ui';
+import { enc, Framed, Loaded, SimpleTable, StatusTag } from '../ui';
 
 const VIEWS: [string, string, string][] = [
   ['approve', '내가 승인할 요청', '?to_approve=true'],
@@ -56,5 +56,5 @@ export function GatesPage({ view }: { view?: string | null }): JSX.Element {
       ))}
     </Tabs.Root>
   );
-  return <ListPageContent pageHeader={<Header title="배포 요청" />} controls={null} content={content} />;
+  return <Framed><ListPageContent pageHeader={<Header title="배포 요청" />} controls={null} content={content} /></Framed>;
 }

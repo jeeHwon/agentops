@@ -46,8 +46,18 @@ export function Loaded<T>({ load, children }: { load: { data: T | null; error: s
   return <>{children(load.data)}</>;
 }
 
+// One margin on every screen: 24px from the content card. A page of our own pads itself (Page); a DuBois layout
+// (ListPageContent, DetailsPageContent) pads 8px inside, so it sits in a 16px frame (Framed).
 export function Page({ children }: { children: ReactNode }) {
-  return <div css={{ padding: 'var(--db-space-6) var(--db-space-8)', overflow: 'auto', height: '100%', boxSizing: 'border-box' }}>{children}</div>;
+  return <div css={{ padding: 'var(--db-space-6)', overflow: 'auto', height: '100%', boxSizing: 'border-box' }}>{children}</div>;
+}
+
+export function Framed({ children }: { children: ReactNode }) {
+  return (
+    <div css={{ padding: 'var(--db-space-4)', height: '100%', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+      {children}
+    </div>
+  );
 }
 
 export const enc = encodeURIComponent;

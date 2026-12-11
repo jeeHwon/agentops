@@ -37,7 +37,7 @@ import {
 import { EVENT, GATE_STATUS, KIND, LEVEL, RUN_STATUS, VERSION_STATUS, when } from '../format';
 import { useLoad } from '../load';
 import { go } from '../router';
-import { compact, SimpleTable, Stat, StatusTag } from '../ui';
+import { compact, Framed, SimpleTable, Stat, StatusTag } from '../ui';
 import { AgentAction } from './AgentActions';
 
 const enc = encodeURIComponent;
@@ -468,7 +468,7 @@ export function AgentDetailPage({ id, me, action, target }: { id: string; me: Me
   };
   return (
     <>
-      <DetailsPageContent pageHeader={header} sections={sections} metadata={metadata} />
+      <Framed><DetailsPageContent pageHeader={header} sections={sections} metadata={metadata} /></Framed>
       {action && a && versions.data && (
         <AgentAction action={action} target={target} agent={a} versions={versions.data.items} folder={folder.data} onDone={reloadAll} />
       )}

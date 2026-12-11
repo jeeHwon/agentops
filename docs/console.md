@@ -116,4 +116,4 @@ npm run build        # 타입 검사 후 src/aops/server/web/에 app.js·style.c
 npm run dev          # 개발 서버 (API는 127.0.0.1:8765의 aops serve로)
 ```
 
-색·간격은 디자인 시스템의 CSS 변수(`--db-*`)만 쓰고, 컴포넌트마다 `componentId`를 줍니다.
+색·간격은 디자인 시스템의 CSS 변수(`--db-*`)만 쓰고, 컴포넌트마다 `componentId`를 줍니다. 화면의 바깥 여백은 모두 24px로, 직접 그린 화면은 `Page`, DuBois 레이아웃(`ListPageContent`·`DetailsPageContent`)은 `Framed`로 감쌉니다.

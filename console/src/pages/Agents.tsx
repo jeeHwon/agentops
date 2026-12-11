@@ -21,6 +21,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { get, type Agent, type Page } from '../api';
 import { KIND, when } from '../format';
 import { go } from '../router';
+import { Framed } from '../ui';
 
 type Status = '' | 'production' | 'pending' | 'registered' | 'personal' | 'archived';
 type Evaluation = '' | 'passed' | 'review';
@@ -198,5 +199,5 @@ export function AgentsPage(): JSX.Element {
     );
   }
 
-  return <ListPageContent pageHeader={header} controls={controls} content={content} />;
+  return <Framed><ListPageContent pageHeader={header} controls={controls} content={content} /></Framed>;
 }
