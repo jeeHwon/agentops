@@ -29,7 +29,7 @@
 | 명령 | 하는 일 | local | dbx | omni | 지금 |
 | --- | --- | :-: | :-: | :-: | :-: |
 | [`aops configure`](#aops-configure) | Databricks·Omnigent 연결, 에디션 이전 | – | ● | ● | – |
-| [`aops project`](#aops-project) | 프로젝트 목록·만들기·참여자·보관·정책 지정 | – | ● | ● | ● |
+| [`aops project`](#aops-project) | 프로젝트 목록·만들기·참여자·보관·정책 설정 | – | ● | ● | ● |
 | [`aops register`](#aops-register) | 버전 저장 (조직용): 미리 보기 → 확인 → 등록 | – | ● | ● | ● |
 | [`aops owner-change`](#aops-owner-change) | 확인을 기다리는 담당자·승인자 변경 보기·반영 | – | ● | ● | ● |
 | [`aops validate`](#aops-validate) | 셀프 체크: 형식 검사 (언제든, 기록 안 함, 배포 조건 아님) | ● | ● | ● | ● |
@@ -326,7 +326,7 @@ aops project create <프로젝트 ID> [--name <표시 이름>] [--participant <�
 aops project show <프로젝트 ID>
 aops project participants <프로젝트 ID> [--add <…>]… [--remove <…>]…
 aops project archive|unarchive <프로젝트 ID>
-aops project policy <프로젝트 ID> [<정책 이름>]       # 관리자. 비우면 조직 기본
+aops project policy <프로젝트 ID> [<기본 정책>] [--allow <정책>]…   # 프로젝트 관리자·관리자
 ```
 
 - 프로젝트는 Projects 루트(기본 `/Workspace/aops/projects`) 아래 폴더 하나와 프로젝트 스키마(`<프로젝트 카탈로그>.<ID의 -를 _로>`) 하나입니다. 루트 아래에 조직이 폴더를 직접 만들어도 프로젝트가 됩니다(`list`에 보이고, 처음 쓸 때 등록).
@@ -334,6 +334,7 @@ aops project policy <프로젝트 ID> [<정책 이름>]       # 관리자. 비�
 - `create`: aops 서비스 주체가 폴더를 만들고 만든 사람에게 `CAN_MANAGE`, 참여자에게 `CAN_EDIT`를 줍니다. 프로젝트 스키마를 만들고 참여자에게 읽기 권한을 줍니다. `team_agents`가 켜진 개발 워크스페이스에서만 됩니다.
 - `participants`: 폴더 권한으로 참여자를 보고 바꿉니다(그룹은 구성원으로 펼쳐 보여 줌). 프로젝트 관리자(폴더 `CAN_MANAGE`)와 관리자만 바꿉니다.
 - `archive`: 새 에이전트와 새 배포 요청을 막습니다. 운영 중인 에이전트는 계속 돌고, 에이전트 보관과 되돌리기는 됩니다.
+- `policy`: 관리자가 만든 정책 중에서 이 프로젝트의 에이전트가 고를 수 있는 것과 기본을 정합니다. 프로젝트 관리자와 관리자가 하고, console [프로젝트] → 정책 설정이나 `PUT /api/v1/projects/{id}/policy`(`policy`, `allowed`)로도 합니다. 조직용 에이전트는 만들 때(`POST /agents`의 `policy`) 그중 하나를 고르고, 나중에는 `PUT /agents/{id}/policy`로 바꿉니다.
 
 ### `aops gates` · `approve` · `reject`
 

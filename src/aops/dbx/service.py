@@ -289,11 +289,12 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         return {**DEFAULT_POLICY, **body, "security_levels": self.settings().get("security_levels"), "name": row.get("name") or "default"}
 
     def policy_name_for(self, agent: dict[str, Any] | None) -> str:
-        """The project's assigned policy; personal agents and projects without one follow the organization's."""
+        """The policy the agent was made with (one its project allows); else its project's default; personal agents
+        and projects without one follow the organization's."""
         project = (agent or {}).get("project_id")
         if not project or (agent or {}).get("scope") == "personal":
             return "default"
-        return (self.project(project) or {}).get("policy") or "default"
+        return (agent or {}).get("policy") or (self.project(project) or {}).get("policy") or "default"
 
     def policy_for(self, agent: dict[str, Any] | str | None) -> tuple[int, dict[str, Any]]:
         if isinstance(agent, str):

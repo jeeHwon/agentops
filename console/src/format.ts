@@ -17,7 +17,7 @@ export function when(value?: string | null): string {
 export const EVENT: Record<string, string> = {
   create: '만들기', register: '등록', evaluate: '평가', validate: '검사', gate_requested: '배포 요청', gate_approved: '승인',
   gate_rejected: '반려', gate_canceled: '취소', deploy: '운영 반영', rollback: '되돌리기', promote: '권한', load: '가져오기', git: 'Git',
-  archive: '보관', unarchive: '보관 풀기', owner_change: '담당자·승인자 변경', collaborators: '협업자 변경', dev_deploy: '개발 배포',
+  archive: '보관', unarchive: '보관 풀기', owner_change: '담당자·승인자 변경', collaborators: '협업자 변경', dev_deploy: '개발 배포', policy_change: '정책 변경',
 };
 
 export const VERSION_STATUS: Record<string, [string, TagColors]> = {

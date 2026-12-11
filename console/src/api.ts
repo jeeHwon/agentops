@@ -80,6 +80,8 @@ export interface AgentDetail extends Agent {
   data_sensitivity: string;
   security_level: string;
   target_workspace?: string | null;
+  /** the policy the agent follows (the one chosen, else its project's default) */
+  policy?: string | null;
 }
 
 export interface Version {

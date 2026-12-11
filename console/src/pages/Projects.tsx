@@ -2,6 +2,7 @@ import {
   Alert,
   Breadcrumb,
   Button,
+  Checkbox,
   FormUI,
   Header,
   Input,
@@ -31,6 +32,7 @@ interface ProjectRow {
   schema_full_name?: string | null;
   known: boolean;
   policy?: string | null;
+  allowed_policies?: string[];
   status: string;
   warning?: string | null;
   workspace?: string | null;
@@ -113,7 +115,7 @@ export function ProjectsPage(): JSX.Element {
           {(rows) => (
             <SimpleTable
               id="aops.projects"
-              heads={['프로젝트', '스키마', '정책', '상태']}
+              heads={['프로젝트', '스키마', '기본 정책', '상태']}
               empty="프로젝트가 없습니다. 새 프로젝트를 만드세요."
               rows={rows.map((r) => [
                 <div css={{ display: 'flex', flexDirection: 'column' }}>
@@ -150,12 +152,14 @@ export function ProjectDetailPage({ id, me }: { id: string; me: Me | null }): JS
   const people = useLoad(() => get<Participant[]>(`/projects/${enc(id)}/participants`).catch(() => []), [id]);
   const isAdmin = !!me?.roles.includes('admin');
   const [names, setNames] = useState<string[]>([]);
-  const [policy, setPolicy] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [allowed, setAllowed] = useState<string[]>([]);
+  const [policy, setPolicy] = useState('default');
   const [add, setAdd] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (isAdmin) get<{ name: string }[]>('/admin/policies/names').then((r) => setNames(r.map((n) => n.name))).catch(() => setNames([]));
-  }, [isAdmin]);
+    get<{ name: string }[]>('/admin/policies/names').then((r) => setNames(r.map((n) => n.name))).catch(() => setNames([]));
+  }, []);
 
   const act = async (work: () => Promise<unknown>, done: string, reload: () => void) => {
     setBusy(true);
@@ -257,7 +261,16 @@ export function ProjectDetailPage({ id, me }: { id: string; me: Me | null }): JS
     </div>
   );
 
-  const current = policy ?? (p?.policy || 'default');
+  // the project manager (CAN_MANAGE on the folder) and admins choose the policies; admins make them
+  const manager =
+    isAdmin || (people.data || []).some((x) => x.level === 'CAN_MANAGE' && (x.principal === me?.user || (me?.groups || []).some((g) => x.principal === `group:${g}`)));
+  const label = (n: string) => (n === 'default' ? '조직 기본' : n);
+  const openPolicies = () => {
+    const now = p?.allowed_policies?.length ? p.allowed_policies : [p?.policy || 'default'];
+    setAllowed(now);
+    setPolicy(now[0]);
+    setEditing(true);
+  };
   const metadata = !p ? (
     <TableSkeleton lines={5} />
   ) : (
@@ -268,31 +281,74 @@ export function ProjectDetailPage({ id, me }: { id: string; me: Me | null }): JS
       </KeyValueListItem>
       <KeyValueListItem label="스키마">{p.schema_full_name || '처음 쓸 때 만듦'}</KeyValueListItem>
       <KeyValueListItem label="워크스페이스">{p.workspace || '서버의 워크스페이스'}</KeyValueListItem>
-      <KeyValueListItem label="정책">
-        {isAdmin && names.length ? (
-          <div css={{ display: 'flex', gap: 'var(--db-space-2)', alignItems: 'center' }}>
-            <SimpleSelect componentId="aops.project.policy" id="aops-project-policy" value={current} onChange={(e) => setPolicy(e.target.value)} width={150}>
-              {names.map((n) => (
-                <SimpleSelectOption key={n} value={n}>
-                  {n === 'default' ? '조직 기본' : n}
-                </SimpleSelectOption>
-              ))}
-            </SimpleSelect>
-            <Button
-              componentId="aops.project.policy-set"
-              size="small"
-              disabled={busy || current === (p.policy || 'default')}
-              onClick={() => act(() => api('PUT', `/projects/${enc(id)}/policy`, { policy: current === 'default' ? null : current }), '정책을 지정했습니다', row.reload)}
-            >
-              지정
+      <KeyValueListItem label="기본 정책">
+        <Typography.Link componentId="aops.project.policy" href={`#/policy?name=${enc(p.policy || 'default')}`}>
+          {label(p.policy || 'default')}
+        </Typography.Link>
+      </KeyValueListItem>
+      <KeyValueListItem label="고를 수 있는 정책">
+        <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-1)', alignItems: 'flex-start' }}>
+          <span>{(p.allowed_policies?.length ? p.allowed_policies : [p.policy || 'default']).map(label).join(', ')}</span>
+          {manager && (
+            <Button componentId="aops.project.policy-edit" size="small" onClick={openPolicies}>
+              정책 설정
             </Button>
-          </div>
-        ) : (
-          p.policy || '조직 기본'
-        )}
+          )}
+        </div>
       </KeyValueListItem>
     </KeyValueList>
   );
 
-  return <Framed><DetailsPageContent pageHeader={header} sections={sections} metadata={metadata} /></Framed>;
+  return (
+    <>
+      <Framed><DetailsPageContent pageHeader={header} sections={sections} metadata={metadata} /></Framed>
+      <Modal
+        componentId="aops.project.policy-modal"
+        title="프로젝트 정책"
+        visible={editing}
+        okText="저장"
+        cancelText="취소"
+        okButtonProps={{ disabled: !allowed.length, loading: busy }}
+        onOk={() =>
+          act(() => api('PUT', `/projects/${enc(id)}/policy`, { policy: policy === 'default' ? null : policy, allowed }), '정책을 바꿨습니다', () => {
+            setEditing(false);
+            row.reload();
+          })
+        }
+        onCancel={() => setEditing(false)}
+      >
+        <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-4)' }}>
+          <FormUI.Hint>관리자가 [정책]에서 만든 정책 중에서, 이 프로젝트의 에이전트가 고를 수 있는 것과 기본을 정합니다.</FormUI.Hint>
+          <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-2)' }}>
+            <FormUI.Label>고를 수 있는 정책</FormUI.Label>
+            {names.map((n) => (
+              <Checkbox
+                key={n}
+                componentId="aops.project.policy-allowed"
+                isChecked={allowed.includes(n)}
+                onChange={(on) => {
+                  const next = on ? [...allowed, n] : allowed.filter((x) => x !== n);
+                  setAllowed(next);
+                  if (!next.includes(policy) && next.length) setPolicy(next[0]);
+                }}
+              >
+                {label(n)}
+              </Checkbox>
+            ))}
+          </div>
+          <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-1)' }}>
+            <FormUI.Label>기본 정책</FormUI.Label>
+            <FormUI.Hint>새 에이전트를 만들 때 미리 골라져 있는 것</FormUI.Hint>
+            <SimpleSelect componentId="aops.project.policy-default" id="aops-project-policy-default" value={policy} onChange={(e) => setPolicy(e.target.value)} width={220} disabled={!allowed.length}>
+              {allowed.map((n) => (
+                <SimpleSelectOption key={n} value={n}>
+                  {label(n)}
+                </SimpleSelectOption>
+              ))}
+            </SimpleSelect>
+          </div>
+        </div>
+      </Modal>
+    </>
+  );
 }

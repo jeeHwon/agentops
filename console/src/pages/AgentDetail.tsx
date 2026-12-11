@@ -59,6 +59,11 @@ export function AgentDetailPage({ id, me, action, target }: { id: string; me: Me
   const folder = useLoad(() => get<AgentWorkspace>(`/agents/${enc(id)}/workspace`).catch(() => null), [id]);
   const ownerChange = useLoad(() => get<OwnerChange | null>(`/agents/${enc(id)}/owner-change`).catch(() => null), [id]);
   const noCode = useLoad(() => get<{ folder_url?: string | null; dev_url?: string | null; prod_url?: string | null; prod_workspace?: string | null }>(`/no-code/agents/${enc(id)}`).catch(() => null), [id]);
+  // the project managers (CAN_MANAGE on the folder) change a team agent's policy, with admins
+  const projectPeople = useLoad(
+    () => (agent.data?.project_id ? get<{ principal: string; level: string }[]>(`/projects/${enc(agent.data.project_id)}/participants`).catch(() => []) : Promise.resolve([])),
+    [agent.data?.project_id],
+  );
   const devApp = useLoad(() => get<{ app_name?: string | null; app_url?: string | null }>(`/agents/${enc(id)}/dev-app`).catch(() => null), [id]);
   const { addSnack } = useSnackBar();
   const traceLinks = useLoad(() => get<TraceLink[]>(`/agents/${enc(id)}/traces`).catch(() => []), [id]);
@@ -137,6 +142,13 @@ export function AgentDetailPage({ id, me, action, target }: { id: string; me: Me
           </DropdownMenu.Item>
         )}
         <DropdownMenu.Separator />
+        {a.scope === 'team' &&
+          (me?.roles.includes('admin') ||
+            (projectPeople.data || []).some((x) => x.level === 'CAN_MANAGE' && (x.principal === me?.user || (me?.groups || []).some((g) => x.principal === `group:${g}`)))) && (
+            <DropdownMenu.Item componentId="aops.agent.policy" onClick={() => go(`#/agents/${enc(id)}/policy`)}>
+              정책 바꾸기
+            </DropdownMenu.Item>
+          )}
         {isOwner && a.production_version && (
           <DropdownMenu.Item componentId="aops.agent.promote" onClick={() => go(`#/agents/${enc(id)}/promote`)}>
             권한 주기
@@ -420,6 +432,13 @@ export function AgentDetailPage({ id, me, action, target }: { id: string; me: Me
       <KeyValueListItem label="중요도 · 민감도">
         {LEVEL[a.service_criticality] || a.service_criticality} · {LEVEL[a.data_sensitivity] || a.data_sensitivity}
       </KeyValueListItem>
+      {a.scope === 'team' && a.policy && (
+        <KeyValueListItem label="정책">
+          <Typography.Link componentId="aops.agent.policy-open" href={`#/policy?name=${enc(a.policy)}`}>
+            {a.policy === 'default' ? '조직 기본' : a.policy}
+          </Typography.Link>
+        </KeyValueListItem>
+      )}
       <KeyValueListItem label="최신 버전">{a.latest_version || '–'}</KeyValueListItem>
       {(() => {
         // where production lives, when it is not the server's own workspace (skills are UC skills: no workspace)

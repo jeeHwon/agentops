@@ -26,6 +26,8 @@ interface Project {
   project_id: string;
   display_name?: string | null;
   status: string;
+  policy?: string | null;
+  allowed_policies?: string[];
 }
 
 interface Principal {
@@ -269,6 +271,7 @@ export function NewAgentPage({ me, project: presetProject }: { me: Me | null; pr
   const [scope, setScope] = useState<'personal' | 'team'>(presetProject ? 'team' : 'personal');
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState(presetProject || '');
+  const [policy, setPolicy] = useState('');
   const [collaborators, setCollaborators] = useState('');
   const [kind, setKind] = useState<'skill' | 'code' | 'no_code'>('skill');
   const [name, setName] = useState('');
@@ -297,6 +300,12 @@ export function NewAgentPage({ me, project: presetProject }: { me: Me | null; pr
     get<Project[]>('/projects').then((rows) => setProjects(rows.filter((r) => r.status !== 'archived'))).catch(() => setProjects([]));
     loadSettings().then(setSettings);
   }, []);
+  // the policies the chosen project lets its agents choose (its default first, picked beforehand)
+  const chosenProject = projects.find((x) => x.project_id === project);
+  const policyOptions = chosenProject ? (chosenProject.allowed_policies?.length ? chosenProject.allowed_policies : [chosenProject.policy || 'default']) : [];
+  useEffect(() => {
+    if (!policyOptions.includes(policy)) setPolicy(policyOptions[0] || '');
+  }, [project, projects]); // eslint-disable-line react-hooks/exhaustive-deps
   const targets = prodWorkspaces(settings);
   const levels = settings?.security_levels || ['general', 'important', 'secret'];
   const mustApprove = !!settings?.approvers_required;
@@ -306,6 +315,7 @@ export function NewAgentPage({ me, project: presetProject }: { me: Me | null; pr
     service_criticality: crit, data_sensitivity: sens, security_level: security, approvers, scope,
     target_workspace: kind !== 'skill' && target ? target : null,
     project: scope === 'team' ? project || null : null,
+    policy: scope === 'team' ? policy || null : null,
     collaborators: scope === 'team' ? collaborators.split(',').map((x) => x.trim()).filter(Boolean) : [],
   });
   const problem = !ID.test(name)
@@ -417,6 +427,24 @@ export function NewAgentPage({ me, project: presetProject }: { me: Me | null; pr
                   ))}
                 </SimpleSelect>
               </Field>
+              {(() => {
+                // the policies this project lets its agents choose (its default first); one choice needs no field
+                const options = policyOptions;
+                return (
+                  options.length > 0 && (
+                    <Field label="정책" hint={options.length > 1 ? '이 프로젝트가 허용한 정책 중에서 고릅니다. 평가와 승인 규칙이 여기에 따릅니다' : '이 프로젝트의 정책입니다'}>
+                      <SimpleSelect componentId="aops.new.policy" id="aops-new-policy" value={policy} onChange={(e) => setPolicy(e.target.value)} width={240} disabled={options.length < 2}>
+                        {options.map((n, i) => (
+                          <SimpleSelectOption key={n} value={n}>
+                            {n === 'default' ? '조직 기본' : n}
+                            {i === 0 ? ' (기본)' : ''}
+                          </SimpleSelectOption>
+                        ))}
+                      </SimpleSelect>
+                    </Field>
+                  )
+                );
+              })()}
               <Field label="협업자" hint="등록·평가·배포 요청을 함께 할 참여자. 나는 늘 들어갑니다">
                 <Input componentId="aops.new.collaborators" placeholder="이메일, 쉼표로" value={collaborators} onChange={(e) => setCollaborators(e.target.value)} />
               </Field>

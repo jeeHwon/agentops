@@ -485,8 +485,8 @@ def cmd_project(args: argparse.Namespace) -> int:
         _say(f"{row['project_id']}: {'보관' if row['status'] == 'archived' else '사용 중'}")
         return 0
     if action == "policy":
-        row = server.request("PUT", f"/projects/{args.project_id}/policy", body={"policy": args.policy})
-        _say(f"{row['project_id']}: 정책 {row.get('policy') or '조직 기본'}")
+        row = server.request("PUT", f"/projects/{args.project_id}/policy", body={"policy": args.policy, "allowed": args.allow or None})
+        _say(f"{row['project_id']}: 기본 정책 {row.get('policy') or '조직 기본'} · 고를 수 있는 정책 {', '.join(row.get('allowed_policies') or [])}")
         return 0
     raise ValueError(action)
 
@@ -557,9 +557,10 @@ def add_commands(sub: argparse._SubParsersAction) -> dict[str, Any]:
     for name, text in (("archive", "프로젝트 보관 (새 에이전트·배포 요청을 막음, 지우지 않음)"), ("unarchive", "보관 풀기")):
         q = actions.add_parser(name, help=text)
         q.add_argument("project_id")
-    q = actions.add_parser("policy", help="프로젝트에 정책 지정 (관리자)")
+    q = actions.add_parser("policy", help="프로젝트의 기본 정책과 고를 수 있는 정책 (프로젝트 관리자·관리자)")
     q.add_argument("project_id")
-    q.add_argument("policy", nargs="?", help="정책 이름. 비우면 조직 기본 정책")
+    q.add_argument("policy", nargs="?", help="기본 정책 이름. 비우면 조직 기본 정책")
+    q.add_argument("--allow", action="append", help="에이전트가 고를 수 있는 정책 (여러 번). 비우면 지금 목록 그대로")
     return {"register": cmd_register, "owner-change": cmd_owner_change, "archive": cmd_archive, "unarchive": cmd_unarchive, "validate": cmd_validate, "evaluate": cmd_evaluate, "deploy": cmd_deploy, "gates": cmd_gates,
             "approve": cmd_approve, "reject": cmd_reject, "promote": cmd_promote,
             "list": cmd_list, "load": cmd_load, "project": cmd_project}

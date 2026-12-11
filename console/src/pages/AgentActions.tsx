@@ -414,9 +414,62 @@ function VersionDetail({ agent, target }: Props) {
   );
 }
 
+function PolicyChange({ agent, onDone }: Props) {
+  const [options, setOptions] = useState<string[] | null>(null);
+  const [policy, setPolicy] = useState(agent.policy || 'default');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { addSnack } = useSnackBar();
+  useEffect(() => {
+    if (!agent.project_id) return setOptions([]);
+    get<{ policy?: string | null; allowed_policies?: string[] }>(`/projects/${enc(agent.project_id)}`)
+      .then((p) => setOptions(p.allowed_policies?.length ? p.allowed_policies : [p.policy || 'default']))
+      .catch((e: Error) => setError(e.message));
+  }, [agent]);
+  const label = (n: string) => (n === 'default' ? '조직 기본' : n);
+  const send = async () => {
+    setBusy(true);
+    try {
+      await api('PUT', `/agents/${enc(agent.agent_id)}/policy`, { policy });
+      addSnack({ componentId: 'aops.action.policy.done', content: `정책을 ${label(policy)}(으)로 바꿨습니다` });
+      onDone();
+      close(agent.agent_id);
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      componentId="aops.action.policy"
+      title="정책 바꾸기"
+      visible
+      okText="바꾸기"
+      cancelText="취소"
+      confirmLoading={busy}
+      okButtonProps={{ disabled: !options || policy === (agent.policy || 'default') }}
+      onOk={send}
+      onCancel={() => close(agent.agent_id)}
+    >
+      <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-3)' }}>
+        <SimpleSelect componentId="aops.action.policy.name" id="aops-action-policy" label="정책" value={policy} onChange={(e) => setPolicy(e.target.value)} disabled={!options}>
+          {(options || []).map((n, i) => (
+            <SimpleSelectOption key={n} value={n}>
+              {label(n)}
+              {i === 0 ? ' (프로젝트 기본)' : ''}
+            </SimpleSelectOption>
+          ))}
+        </SimpleSelect>
+        <Typography.Text color="secondary">프로젝트가 허용한 정책 중에서 고릅니다. 진행 중인 배포 요청은 시작할 때의 정책을 그대로 씁니다.</Typography.Text>
+        {error && <Alert componentId="aops.action.policy.error" type="error" closable={false} message="바꾸지 못했습니다" description={error} />}
+      </div>
+    </Modal>
+  );
+}
+
 export function AgentAction({ action, ...props }: Props & { action: string }): JSX.Element | null {
   const dialogs: Record<string, (p: Props) => JSX.Element> = {
-    check: SelfCheck, evaluate: Evaluate, deploy: Deploy, promote: Promote, archive: Archive, dev: DevDeploy, runs: RunReport, versions: VersionDetail,
+    check: SelfCheck, evaluate: Evaluate, deploy: Deploy, promote: Promote, archive: Archive, dev: DevDeploy, runs: RunReport, versions: VersionDetail, policy: PolicyChange,
   };
   const Dialog = dialogs[action];
   return Dialog ? <Dialog {...props} /> : null;

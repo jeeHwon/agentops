@@ -51,7 +51,7 @@
 | `aops project participants` | `GET /api/v1/projects/{project_id}/participants`<br>`POST /api/v1/projects/{project_id}/participants` |
 | `aops project archive` | `POST /api/v1/projects/{project_id}/archive` |
 | `aops project unarchive` | `POST /api/v1/projects/{project_id}/unarchive` |
-| `aops project policy` | `PUT /api/v1/projects/{project_id}/policy` |
+| `aops project policy` | `PUT /api/v1/projects/{project_id}/policy`<br>`PUT /api/v1/agents/{agent_id}/policy` |
 
 ### 찾기·가져오기
 
