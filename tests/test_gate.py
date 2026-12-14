@@ -46,14 +46,17 @@ def test_eval_set_reads_the_fixed_shape_and_skips_unjudgeable_questions():
 
 
 def serving(answers, verdicts):
+    """A workspace whose Unity Gateway answers chat completions (the answer model, then the judge)."""
     calls = []
 
-    def query(name, max_tokens, temperature, messages):
-        calls.append((name, messages[0].content, messages[1].content))
-        text = verdicts.pop(0) if "판정만" in messages[0].content else answers.pop(0)
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+    def do(method, path, body=None):
+        assert method == "POST" and path == "/ai-gateway/mlflow/v1/chat/completions" and body["model"].startswith("system.ai.")
+        messages = body["messages"]
+        calls.append((body["model"], messages[0]["content"], messages[1]["content"]))
+        text = verdicts.pop(0) if "판정만" in messages[0]["content"] else answers.pop(0)
+        return {"choices": [{"message": {"role": "assistant", "content": text}}]}
 
-    return SimpleNamespace(serving_endpoints=SimpleNamespace(query=query)), calls
+    return SimpleNamespace(api_client=SimpleNamespace(do=do)), calls
 
 
 def test_skill_evaluation_answers_with_the_skills_and_judges_against_the_expected_answer():
@@ -345,3 +348,12 @@ def test_old_jobs_still_run_the_gate(monkeypatch):
     assert jobs.main(["--kind", "validate", "--id", "r9", "--registry", "c.s", "--warehouse", "w"]) == 0
     assert ran == ["r9"]
     assert json.loads(json.dumps(gate_eval.DEFAULTS))["max_regressions"] == 0
+
+
+def test_model_names_are_unity_gateway_model_services():
+    from aops.dbx.models import service_name
+
+    assert service_name("databricks-claude-sonnet-4-6") == "system.ai.claude-sonnet-4-6"  # a policy from before
+    assert service_name("claude-sonnet-5-5") == "system.ai.claude-sonnet-5-5"
+    assert service_name("system.ai.claude-opus-5-5") == "system.ai.claude-opus-5-5"
+    assert service_name("main.models.my-service") == "main.models.my-service"

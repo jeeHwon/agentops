@@ -19,7 +19,7 @@ Scope = Literal["me", "all"]
 
 
 class UsageRow(BaseModel):
-    key: str = Field(examples=["price-helper", "databricks-claude-sonnet-4-6", "dev@example.com"])
+    key: str = Field(examples=["price-helper", "system.ai.claude-sonnet-4-6", "dev@example.com"])
     env: str | None = Field(None, examples=["prod"], description="group_by agent: prod(운영) | dev(개발 앱)")
     requests: int = Field(examples=[312])
     input_tokens: int = Field(examples=[1_204_000])

@@ -186,7 +186,7 @@ class ReviewReport(BaseModel):
     items: list[ReviewItem]
     coverage: ReviewCoverage
     prompts: dict[str, int] = Field(examples=[{"common": 1, "skill": 0}], description="쓴 프롬프트 버전 (종류별)")
-    model: str = Field(examples=["databricks-claude-sonnet-5-5"])
+    model: str = Field(examples=["system.ai.claude-sonnet-5-5"])
     turns: int = 0
     tokens: dict[str, int] = Field(default_factory=dict)
     seconds: float = 0
