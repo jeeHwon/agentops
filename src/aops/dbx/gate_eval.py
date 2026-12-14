@@ -23,8 +23,8 @@ from ..evals import read_questions, usable
 DEFAULTS: dict[str, Any] = {
     "accuracy_min": {"high": 0.9, "medium": 0.85, "low": 0.8},
     "max_regressions": 0,
-    "model": "databricks-claude-sonnet-4-6",        # answers the skill agent's questions
-    "judge_model": "databricks-claude-sonnet-4-6",  # judges them
+    "model": "system.ai.claude-sonnet-4-6",        # answers the skill agent's questions (a Unity Gateway model service)
+    "judge_model": "system.ai.claude-sonnet-4-6",  # judges them
     "max_questions": 20,
     "timeout_sec": 2400,                            # Genie benchmark wait
 }
@@ -65,18 +65,16 @@ def skill_prompt(files: dict[str, bytes]) -> str:
     return "\n\n".join(p for p in parts if p) + "\n\n질문에 맞는 스킬이 있으면 그 규칙을 따라 한국어로 답한다."
 
 
-def chat(w: Any, endpoint: str, system: str, user: str, max_tokens: int = 1500) -> str:
-    from databricks.sdk.service.serving import ChatMessage, ChatMessageRole
+def chat(w: Any, model: str, system: str, user: str, max_tokens: int = 1500) -> str:
+    """One answer from a model service through Unity Gateway."""
+    from .models import chat_completions, service_name, text_of
 
     try:
-        response = w.serving_endpoints.query(name=endpoint, max_tokens=max_tokens, temperature=0.0, messages=[
-            ChatMessage(role=ChatMessageRole.SYSTEM, content=system), ChatMessage(role=ChatMessageRole.USER, content=user)])
+        response = chat_completions(w, model, {"max_tokens": max_tokens, "temperature": 0.0, "messages": [
+            {"role": "system", "content": system}, {"role": "user", "content": user}]})
     except Exception as error:
-        raise EvaluationError(f"모델 {endpoint}를 부르지 못했습니다: {type(error).__name__}: {str(error)[:200]}") from error
-    content = response.choices[0].message.content if response.choices else ""
-    if isinstance(content, list):  # some endpoints return content parts
-        content = "".join(part.get("text", "") if isinstance(part, dict) else str(part) for part in content)
-    return str(content or "").strip()
+        raise EvaluationError(f"모델 {service_name(model)}를 부르지 못했습니다: {type(error).__name__}: {str(error)[:200]}") from error
+    return text_of(response)
 
 
 def parse_verdict(text: str) -> tuple[str, str]:

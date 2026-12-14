@@ -40,7 +40,7 @@ RECOMMENDATIONS = ("approve", "changes", "reject")
 ITEM = re.compile(r"^\s*[-*]\s*`?([a-z][a-z0-9_.-]{1,63})`?\s*[:：]\s*(.+?)\s*$")
 CHECKLIST_HEADING = re.compile(r"^#{2,3}\s*체크리스트\s*$")
 DEFAULTS: dict[str, Any] = {
-    "model": "databricks-claude-sonnet-5-5",
+    "model": "system.ai.claude-sonnet-5-5",  # a Unity Gateway model service that calls tools
     "max_turns": 24,           # model calls, including the ones aops asks again
     "max_tokens": 8000,        # per model call
     "read_chars": 120000,      # per read_files call (fewer, larger reads: the conversation is sent again on every call)
@@ -308,9 +308,12 @@ def _number(value: Any, default: int) -> int:
         return default
 
 
-def serving_call(w: Any, endpoint: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
+def gateway_call(w: Any, model: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """The review's model calls: chat completions with tools through Unity Gateway."""
+    from .models import chat_completions
+
     def call(body: dict[str, Any]) -> dict[str, Any]:
-        return w.api_client.do("POST", f"/serving-endpoints/{endpoint}/invocations", body=body)
+        return chat_completions(w, model, body)
     return call
 
 
@@ -353,7 +356,7 @@ def review(w: Any, files: dict[str, bytes], kind: str, prompts: dict[str, dict[s
     hears each model call and tool call with how much has been read (turn · list_files · read · search · refused ·
     submitted), for the progress people see; it never changes the review."""
     config = settings(policy)
-    call = call or serving_call(w, config["model"])
+    call = call or gateway_call(w, config["model"])
     used = {k: prompts[k] for k in ("common", kind, "policy") if k in prompts}
     items = [i for k in used for i in checklist(used[k]["body"])]
     if not items:

@@ -63,7 +63,7 @@ class AgentSummary(BaseModel):
 
 
 class AgentFolder(AgentSummary):
-    model: str | None = Field(None, examples=["databricks-claude-sonnet-4-6"])
+    model: str | None = Field(None, examples=["system.ai.claude-sonnet-4-6"])
     release_version: str | None = Field(None, examples=["1.2.0"], description="`[release] version`")
     skills: list[str] = Field(default_factory=list, examples=[["pine-sql-style"]])
     tools: list[str] = Field(default_factory=list, examples=[["system.ai.dbsql"]])
@@ -73,7 +73,7 @@ class ProjectConfig(BaseModel):
     """`aops.toml` as JSON. Sections follow the file: agent, guardrails, session, memory, variants, release, dbx."""
 
     config_version: int = 1
-    agent: dict[str, Any] = Field(examples=[{"harness": "claude", "model": "databricks-claude-sonnet-4-6"}])
+    agent: dict[str, Any] = Field(examples=[{"harness": "claude", "model": "system.ai.claude-sonnet-4-6"}])
     guardrails: dict[str, Any] = Field(default_factory=dict, examples=[{"instructions": True, "rules": "log"}])
     session: dict[str, Any] = Field(default_factory=dict, examples=[{"handoff_tokens": {"codex": 2000, "claude": 4000}}])
     memory: dict[str, Any] = Field(default_factory=dict)
