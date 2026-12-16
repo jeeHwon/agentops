@@ -118,3 +118,20 @@ def test_a_no_code_version_is_major_when_the_data_sources_change(tmp_path):
     assert plan["version"] == "2.0.0" and plan["bump"] == "major"
     text = nocode.bundle("sales", spec, {**nocode.initial_space(["main.s.orders"], "매출 질문과 답")})
     assert svc.register(Caller(OWNER), "sales", zip_of(text), source={"dev_space_id": "d"}, dry_run=True)["version"] == "1.1.0"
+
+
+def test_a_taken_id_says_to_rename_and_the_plan_says_new_or_existing(tmp_path):
+    svc, data = service(tmp_path / "a")
+    plan = svc.register(Caller(OWNER), "agent-x", data, dry_run=True)
+    assert plan["new_agent"] is True and plan["owner"] is None
+    svc, data = service(tmp_path / "b", AGENT)
+    plan = svc.register(Caller(OWNER), "agent-x", data, dry_run=True)
+    assert plan["new_agent"] is False and plan["owner"] == OWNER
+    with pytest.raises(ServiceError) as error:  # someone else's agent has this ID
+        svc.register(Caller("other@x.com"), "agent-x", data, dry_run=True)
+    assert error.value.code == "not_collaborator" and error.value.data["agent_id_taken"]
+    assert "aops.toml의 name과 SPEC.md의 agent_id" in error.value.message
+    svc, data = service(tmp_path / "c", {**AGENT, "lifecycle": "archived"})
+    with pytest.raises(ServiceError) as error:
+        svc.register(Caller(OWNER), "agent-x", data, dry_run=True)
+    assert error.value.code == "agent_archived" and "새 이름" in error.value.message

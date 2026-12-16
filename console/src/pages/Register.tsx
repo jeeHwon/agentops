@@ -58,6 +58,10 @@ interface Plan {
   changed_files?: { added: string[]; removed: string[]; modified: string[] } | null;
   owner_change?: { owner?: { before: unknown; after: unknown } | null; approvers?: { before: unknown; after: unknown } | null } | null;
   may_confirm_owner: boolean;
+  /** true: a new agent with this ID; false: a new version of the agent that has it */
+  new_agent?: boolean;
+  agent_name?: string | null;
+  owner?: string | null;
 }
 
 interface Registered {
@@ -335,6 +339,17 @@ export function RegisterPage({ agent, genie, path }: { agent?: string | null; ge
       >
         {plan && (
           <div css={{ display: 'flex', flexDirection: 'column', gap: 'var(--db-space-3)' }}>
+            {plan.new_agent ? (
+              <Alert componentId="aops.register.new-agent" type="info" closable={false} message="새 에이전트로 등록합니다" description={`에이전트 ID ${plan.agent_id}`} />
+            ) : (
+              <Alert
+                componentId="aops.register.existing-agent"
+                type="warning"
+                closable={false}
+                message="기존 에이전트의 새 버전으로 등록합니다"
+                description={`${plan.agent_name || plan.agent_id} · 담당자 ${plan.owner || '-'} · 지금 최신 ${plan.latest_version || '없음'}. 상관없는 에이전트라면 취소하고 aops.toml의 name과 SPEC.md의 agent_id를 새 이름으로 바꾸세요`}
+              />
+            )}
             <KeyValueList layout="horizontal" aria-label="등록 미리 보기">
               <KeyValueListItem label="지금 최신">{plan.latest_version || '없음 (첫 버전)'}</KeyValueListItem>
               <KeyValueListItem label="받을 번호">{plan.version}</KeyValueListItem>

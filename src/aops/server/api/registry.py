@@ -133,6 +133,9 @@ class RegistrationPlan(BaseModel):
     owner_change: OwnerChange | None = None
     may_confirm_owner: bool = Field(False, description="요청자가 지금 담당자나 관리자라 변경을 바로 확인할 수 있다")
     source_sha256: str
+    new_agent: bool = Field(False, description="true: 이 ID로 새 에이전트가 생긴다. false: 이미 있는 에이전트의 새 버전이 된다")
+    agent_name: str | None = Field(None, description="이미 있는 에이전트의 표시 이름 (new_agent가 false일 때)")
+    owner: str | None = Field(None, description="이미 있는 에이전트의 담당자 (new_agent가 false일 때)")
 
 
 AgentVersionDetail.model_rebuild()

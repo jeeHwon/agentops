@@ -594,10 +594,15 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         sha = package.files_sha256(list(files.items()))
 
         agent = self.agent(agent_id)
-        self._no_personal(agent, spec, "aops register")
-        self._not_archived(agent, "aops register")
+        # the ID is the agent's in the whole organization: a folder made on a PC finds out here that it is taken
+        if agent and agent.get("lifecycle") == "archived":
+            raise ServiceError(409, "agent_archived", f"{agent_id}는 보관한 에이전트의 ID입니다. 그 에이전트를 이어 쓰려면 보관을 푸세요. "
+                               f"새 에이전트라면 {RENAME}", "aops register", data={"agent_id_taken": True})
         if agent and not self._is_collaborator(caller, agent):
-            raise ServiceError(403, "not_collaborator", "그 에이전트의 담당자·협업자만 새 버전을 등록할 수 있습니다", "aops register")
+            raise ServiceError(403, "not_collaborator", f"{agent_id}는 이미 다른 에이전트가 쓰는 ID입니다 (담당자 {agent.get('owner')}). "
+                               f"그 에이전트의 새 버전이면 담당자에게 협업자로 넣어 달라고 하세요. 새 에이전트라면 {RENAME}",
+                               "aops register", data={"agent_id_taken": True, "owner": agent.get("owner")})
+        self._no_personal(agent, spec, "aops register")
         if agent and agent.get("build_type") and agent["build_type"] != build_type:
             raise ServiceError(409, "build_type_changed", f"{agent_id}는 {agent['build_type']} 에이전트입니다 (SPEC build_type: {build_type}). "
                                "종류를 바꾸려면 새 이름으로 등록하세요", "aops register")
@@ -623,6 +628,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         may_confirm = bool(agent) and (self._is_owner(caller, agent) or is_admin(caller))
         if dry_run:
             return {"agent_id": agent_id, "build_type": build_type, "latest_version": latest["version"] if latest else None,
+                    "new_agent": not agent, "agent_name": (agent or {}).get("name"), "owner": (agent or {}).get("owner"),
                     "version": new_version, "bump": bump or ("initial" if not existing else "minor"), "unchanged": same["version"] if same else None,
                     "changed_files": changed, "owner_change": change, "may_confirm_owner": may_confirm, "source_sha256": sha}
         if change and may_confirm and not confirm_owner:
@@ -2182,6 +2188,8 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
 
 
 # ── pure helpers ────────────────────────────────────────────────────────────
+
+RENAME = "aops.toml의 name과 SPEC.md의 agent_id를 같은 새 이름으로 바꿔 다시 등록하세요"
 
 def uc_skill_id(agent_id: str, alias: str) -> str:
     return f"{agent_id}__{alias}".lower()

@@ -44,6 +44,10 @@ def cmd_register(args: argparse.Namespace) -> int:
     if plan.get("unchanged"):
         _say(f"이미 등록된 버전({plan['unchanged']})과 내용이 같습니다. 등록하지 않습니다")
         return 1
+    if plan.get("new_agent"):
+        _say(f"새 에이전트로 등록합니다: {name}")
+    else:
+        _say(f"기존 에이전트의 새 버전으로 등록합니다: {plan.get('agent_name') or name} (담당자 {plan.get('owner') or '-'})")
     _say(f"등록할 버전: {name} {plan['version']} (지금 최신 {plan.get('latest_version') or '없음'})")
     changed = plan.get("changed_files")
     if changed:
