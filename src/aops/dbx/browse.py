@@ -32,6 +32,28 @@ MAX_ITEMS = 1000
 MAX_PAGES = 50  # Unity Catalog can return a few items per page; stop a runaway listing
 
 
+def grant_assignments(fetch, *args, **kwargs) -> list[Any]:
+    """Read all UC grants before acting. An empty page can still carry a continuation token."""
+    assignments = []
+    token = None
+    seen = set()
+    while True:
+        page = fetch(*args, max_results=0, page_token=token, **kwargs)
+        assignments.extend(page.privilege_assignments or [])
+        token = page.next_page_token
+        if not token:
+            return assignments
+        if token in seen:
+            raise RuntimeError("Unity Catalog returned a repeated grants page token")
+        seen.add(token)
+
+
+def effective_privileges(grants, kind: str, name: str, principal: str) -> set[str]:
+    assignments = grant_assignments(grants.get_effective, kind, name, principal=principal)
+    return {getattr(p.privilege, "value", p.privilege)
+            for a in assignments for p in a.privileges or [] if p.privilege}
+
+
 def table_kind(table_type: str | None) -> str:
     """Where a Genie definition keeps it: `metric_views` for a metric view, `tables` for the rest."""
     return "metric_view" if (table_type or "").upper() == METRIC_VIEW else "table"
@@ -114,13 +136,11 @@ class BrowseMixin:
                 out.append({"full_name": name, "status": "unknown", "detail": "내 권한으로 볼 수 없는 테이블이라 확인하지 않았습니다"})
                 continue
             try:
-                body = self.w.api_client.do("GET", f"/api/2.1/unity-catalog/effective-permissions/table/{quoted}", query={"principal": me}) or {}
+                privileges = effective_privileges(self.w.grants, "table", quoted, me)
             except Exception:
                 out.append({"full_name": name, "status": "unknown", "detail": "aops 서비스 주체의 권한을 확인하지 못했습니다 (데이터 주인에게 SELECT를 확인하세요)"})
                 continue
-            privileges = sorted({p.get("privilege") for a in body.get("privilege_assignments") or [] for p in a.get("privileges") or []
-                                 if p.get("privilege")})
-            ok = bool(READS & set(privileges))
+            ok = bool(READS & privileges)
             out.append({"full_name": name, "status": "ok" if ok else "missing",
                         "detail": "aops 서비스 주체가 SELECT할 수 있습니다" if ok else
                         "aops 서비스 주체에 SELECT가 없습니다. 운영용 Genie를 배포하기 전에 데이터 소유자가 "

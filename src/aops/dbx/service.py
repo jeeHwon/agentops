@@ -31,7 +31,7 @@ from .base import AGENT_COLUMNS, AGENT_ID, CRITICALITY, SENSITIVITY, VERSION_COL
 from .progress import Progress
 from .dispatch import DispatchMixin, run_status
 from .git import GitHub, GitSettings, commit_message, proxy_transport
-from .browse import BrowseMixin
+from .browse import BrowseMixin, effective_privileges, grant_assignments
 from .clients import WorkspacesMixin
 from .devapp import DevAppMixin, trace_keys
 from .traces import TracesMixin
@@ -1633,7 +1633,7 @@ class Service(DispatchMixin, NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppM
 
     def take_down(self, agent: dict[str, Any]) -> list[dict[str, Any]]:
         """Production off without deleting anything: the production app stopped; the UC skills' and the production
-        Genie's access taken from everyone but the aops service principal."""
+        Genie's direct consumer grants removed. Inherited access and ABAC grants are managed separately."""
         production = self.production(agent["agent_id"])
         if not production:
             return []
@@ -1666,7 +1666,7 @@ class Service(DispatchMixin, NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppM
             if not row.get("uc_name"):
                 continue
             try:
-                grants = self.w.grants.get("skill", row["uc_name"]).privilege_assignments or []
+                grants = grant_assignments(self.w.grants.get, "skill", row["uc_name"])
             except Exception as error:
                 if "not found" in str(error).lower() or "NOT_FOUND" in str(error):
                     continue  # registry only: there is no UC skill to close
@@ -2098,10 +2098,8 @@ class Service(DispatchMixin, NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppM
             result = self._as_user(caller.token, "GET", f"/api/2.0/fs/files{self._skill_path(uc_name)}/SKILL.md", host=caller.host)
             if result["status"] in (200, 404):
                 return result["status"] == 200
-        effective = self.w.grants.get_effective("skill", uc_name, principal=caller.email)
-        privileges = {p.privilege.value if hasattr(p.privilege, "value") else str(p.privilege)
-                      for a in (effective.privilege_assignments or []) for p in (a.privileges or [])}
-        return bool(privileges & {"READ_VOLUME", "ALL_PRIVILEGES", "MANAGE"})
+        privileges = effective_privileges(self.w.grants, "skill", uc_name, caller.email)
+        return bool(privileges & {"READ_VOLUME", "ALL_PRIVILEGES"})
 
     # ── helpers ─────────────────────────────────────────────────────────────
 
