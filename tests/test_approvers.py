@@ -164,6 +164,7 @@ def test_an_exception_approval_is_recorded_as_one():
             written.append(params)
 
     svc.sql = Sql()
+    svc.filled_seats = lambda g: {p["slot"]: 1 for p in written}
     svc._approved = lambda g, actor, exception=None: events.append((actor, exception))
     svc.approve(Caller("dev@x.com"), "g1", "혼자 시험", "r1")
     assert written[0]["c"].startswith("[개발 예외 승인: 정책 dev_approvers, 본인 요청] 혼자 시험")
@@ -203,3 +204,40 @@ def test_policy_keeps_console_keys_and_takes_the_exception_from_the_cli():
     assert dev_approver_list("a@x.com, b@x.com, a@x.com") == ["a@x.com", "b@x.com"]
     with pytest.raises(ServiceError):
         dev_approver_list(["not-an-email"])
+
+
+def test_concurrent_approvers_count_all_committed_votes():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Lock
+    from aops import approval
+    from test_service import FakeSql
+
+    svc = service({"required_approvals": 2})
+    svc.sql = FakeSql()
+    svc.gate = lambda g: dict(GATE, plan=approval.plan(svc.policy()[1], {}, []), approval_mode="required",
+                              required_approvals=2)
+    voters, starts = set(), []
+    barrier, lock = Barrier(2, timeout=5), Lock()
+
+    def save(statement, params):
+        if "INSERT INTO c.s.approvals" in statement:
+            barrier.wait()
+            voters.add(params["by"])
+
+    def claim(statement, params):
+        with lock:
+            if starts:
+                return 0
+            starts.append(params["d"])
+            return 1
+
+    svc.sql.run = save
+    svc.sql.update = claim
+    svc.filled_seats = lambda g: {"open": len(voters)}
+    svc._job = lambda kind: 1
+    svc.event = lambda *args: None
+    jobs = []
+    svc._run_job = lambda kind, target: jobs.append(target) or 1
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda who: svc.approve(Caller(who), "g1", seen_run="r1"), ["a@x.com", "b@x.com"]))
+    assert len(voters) == 2 and len(starts) == 1 and jobs == ["g1"]

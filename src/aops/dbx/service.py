@@ -1397,7 +1397,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         """Approvals so far, per slot (an approval from before slots fills the open one; one approval can fill
         several slots, kept as "rule1,named")."""
         try:
-            rows = self.sql.run(f"SELECT s AS slot, count(DISTINCT approver) AS n FROM {self.sql.table('approvals')} "
+            rows = self.sql.run(f"SELECT s AS slot, count(DISTINCT lower(approver)) AS n FROM {self.sql.table('approvals')} "
                                 "LATERAL VIEW explode(split(coalesce(slot, 'open'), ',')) t AS s "
                                 "WHERE gate_id = :g AND decision = 'approve' AND approver <> 'policy:auto' GROUP BY 1", {"g": gate_id})
         except Exception as error:
@@ -1427,7 +1427,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         if to_approve:  # filtered by named approvers below, so read every waiting request first
             limit = 1000
         rows = self.sql.run(
-            f"SELECT g.*, d.status AS deployment_status, (SELECT count(*) FROM {self.sql.table('approvals')} a "
+            f"SELECT g.*, d.status AS deployment_status, (SELECT count(DISTINCT lower(a.approver)) FROM {self.sql.table('approvals')} a "
             f"WHERE a.gate_id = g.gate_id AND a.decision = 'approve') AS approvals, (SELECT max(v.checks:review:verdict::string) FROM "
             f"{self.sql.table('validation_runs')} v WHERE v.validation_run_id = g.validation_run_id) AS review_verdict "
             f"FROM {self.sql.table('release_gates')} g "
@@ -1500,7 +1500,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         if gate.get("validation_run_id") and seen_run != gate["validation_run_id"]:
             raise ServiceError(409, "report_not_read", "이 요청의 평가 리포트를 확인한 뒤 승인하세요 (본 리포트의 validation_run_id를 함께 보냅니다)",
                                "aops approve")
-        if self.sql.one(f"SELECT 1 AS x FROM {self.sql.table('approvals')} WHERE gate_id = :g AND approver = :by AND decision = 'approve'",
+        if self.sql.one(f"SELECT 1 AS x FROM {self.sql.table('approvals')} WHERE gate_id = :g AND lower(approver) = lower(:by) AND decision = 'approve'",
                         {"g": gate_id, "by": caller.email}):
             raise ServiceError(409, "already_approved", "이미 승인했습니다. 필요한 승인 수는 서로 다른 승인자로 채웁니다", "aops approve")
         exception = self.approval_exception(caller, gate)
@@ -1514,9 +1514,9 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
                  else "[본인 승인: 정책이 허용] " if own else "") + (comment or ""))
         self.sql.run(f"INSERT INTO {self.sql.table('approvals')} (approval_id, gate_id, approver, decision, comment, channel, decided_at, slot) VALUES (:id, :g, :by, 'approve', :c, 'console', current_timestamp(), :slot)",
                      {"id": now_id(), "g": gate_id, "by": caller.email, "c": note or None, "slot": seat})
-        for one in seats:
-            filled[one] = filled.get(one, 0) + 1
-        if approval.complete(plan["slots"], filled):
+        # Other approvers may have committed between our read and insert. Each writer re-reads
+        # the durable counts. The conditional gate update elects only one deployment.
+        if approval.complete(plan["slots"], self.filled_seats(gate_id)):
             self._approved(gate, caller.email, "dev_approver" if exception else "self_approval" if own else None)
         return self.gate(gate_id)
 
@@ -1828,7 +1828,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         deployment = self.sql.one(f"SELECT status FROM {self.sql.table('deployments')} WHERE deployment_id = :d",
                                   {"d": row["deployment_id"]}) if row.get("deployment_id") else None
         row["deployment_status"] = deployment["status"] if deployment else None
-        approvals = self.sql.one(f"SELECT count(*) AS n, max_by(approver, decided_at) AS last FROM {self.sql.table('approvals')} "
+        approvals = self.sql.one(f"SELECT count(DISTINCT lower(approver)) AS n, max_by(approver, decided_at) AS last FROM {self.sql.table('approvals')} "
                                  "WHERE gate_id = :g AND decision = 'approve'", {"g": gate_id})
         row["approvals"] = int(approvals["n"]) if approvals else 0
         row["approved_by"] = approvals.get("last") if approvals else None
