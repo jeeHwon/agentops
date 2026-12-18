@@ -19,7 +19,12 @@ aops 서버는 보통 Databricks App(`aops admin setup`의 `app` 단계)으로 �
 
 1. **계정 콘솔 → Settings → App connections → Add connection** (계정 관리자):
    - Redirect URL: `https://<서버 주소>/auth/callback` (PC에서 시험하면 `http://localhost:8000/auth/callback`)
-   - Access scopes: **All APIs** (`all-apis`). `offline_access`(refresh token)는 자동으로 붙습니다. 범위를 잘게 나누려면 계정 API(`custom-app-integrations`)로 만들어야 합니다.
+   - Access scopes에서 사용할 API 범위를 선택합니다. [2026년 12월 17일 변경](https://docs.databricks.com/aws/en/release-notes/product/2026/december)으로 신규 연결 화면에서 `all-apis`를 선택할 수 없습니다. 기본 요청 범위는 아래와 같습니다. 설치 환경에 맞게 범위를 조정하면 `AOPS_OAUTH_SCOPES`도 일치시킵니다.
+     - 사용자 확인과 권한 조회에 `iam.current-user:read iam.access-control:read`
+     - 파일·작업 공간·Genie·개발 앱에 `files workspace.workspace genie apps`
+     - 카탈로그·웨어하우스 목록에 `catalog.catalogs:read catalog.schemas:read catalog.tables:read sql:read`
+     - 세션 갱신에 `offline_access`
+   - 기존 연결에서 `all-apis`만 허용했다면 업그레이드 전에 개별 범위를 등록하거나 호환 설정 `AOPS_OAUTH_SCOPES="all-apis offline_access"`를 명시합니다. API에서 기존 연결은 계속 지원합니다.
    - Client secret: 선택입니다. 만들면 `AOPS_OAUTH_CLIENT_SECRET`으로 주고(confidential), 없으면 PKCE만으로 됩니다.
    - 토큰 수명: 기본 access token 1시간, refresh token 7일. single-use refresh token은 켜지 않는 것을 권합니다(복제본 여럿이 같은 토큰을 동시에 갱신하면 한쪽이 로그아웃됩니다).
 2. **흐름:** `/auth/login` → 워크스페이스 `/oidc/v1/authorize`(PKCE S256, state) → 회사 SSO(워크스페이스에 연동된 IdP) → `/auth/callback`이 코드를 `/oidc/v1/token`에서 토큰으로 바꾸고 SCIM `/Me`로 계정을 확인 → 세션 쿠키 → 원래 화면.
@@ -41,7 +46,8 @@ aops 서버는 보통 Databricks App(`aops admin setup`의 `app` 단계)으로 �
 | `AOPS_OAUTH_CLIENT_SECRET` | App connection의 secret (confidential일 때) | 예 |
 | `AOPS_PUBLIC_URL` | 사람이 여는 주소 `https://…` (리다이렉트 주소와 허용 출처) | |
 | `AOPS_SESSION_KEY` | 쿠키 키: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` | 예 |
-| `AOPS_OAUTH_SCOPES` | 기본 `all-apis offline_access` | |
+| `AOPS_OAUTH_SCOPES` | 브라우저 로그인에 요청할 범위 전체를 공백으로 구분합니다. 기본값은 위 목록을 사용합니다. | |
+| `AOPS_NOTEBOOK_OAUTH_SCOPES` | 노트북에서 Databricks App으로 접속할 때만 사용하는 교환 범위입니다. 기존 기본값 `all-apis`를 유지합니다. 개별 범위 지원을 확인한 환경에서 노트북에 설정합니다. | |
 | `AOPS_SESSION_DAYS` | 세션 쿠키 수명, 기본 7 (refresh token 수명과 맞춤) | |
 | `AOPS_OAUTH_HOST` | `/oidc/v1/authorize`·`/oidc/v1/token`이 워크스페이스가 아닌 곳에 있을 때 그 주소. 계정 확인(SCIM)은 늘 워크스페이스 | |
 

@@ -22,7 +22,7 @@ Settings, from the environment:
 - `AOPS_PUBLIC_URL`: the address people open (https://aops.example.com). The redirect URL is <it>/auth/callback
 - `AOPS_SESSION_KEY`: the cookie key (a Fernet key: `python -c "from cryptography.fernet import Fernet;
   print(Fernet.generate_key().decode())"`). A new key logs everyone out
-- `AOPS_OAUTH_SCOPES` (default `all-apis offline_access`), `AOPS_SESSION_DAYS` (default 7, the refresh token's
+- `AOPS_OAUTH_SCOPES` (default: app user scopes, identity and offline access), `AOPS_SESSION_DAYS` (default 7, the refresh token's
   default life)
 - `AOPS_OAUTH_HOST`: where `/oidc/v1/authorize` and `/oidc/v1/token` are, when not the workspace itself. The account is
   always checked at the workspace (SCIM /Me)
@@ -49,6 +49,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from ..admin import USER_SCOPES
+
+DEFAULT_SCOPES = " ".join(("iam.current-user:read", "iam.access-control:read", *USER_SCOPES, "offline_access"))
 SESSION_COOKIE = "aops_session"
 LOGIN_COOKIE = "aops_login"
 LOGIN_MAX_AGE = 600  # seconds between /auth/login and the callback
@@ -67,7 +70,7 @@ class OAuth:
     client_secret: str | None
     public_url: str
     key: bytes
-    scopes: str = "all-apis offline_access"
+    scopes: str = DEFAULT_SCOPES
     session_days: int = 7
     workspace: str = ""  # where the account is checked (SCIM /Me); the OAuth server's address when empty
 
@@ -98,7 +101,7 @@ class OAuth:
         if problems:
             raise RuntimeError("aops 로그인 설정: " + "; ".join(problems))
         return cls(host=host, client_id=client_id, client_secret=(os.environ.get("AOPS_OAUTH_CLIENT_SECRET") or "").strip() or None,
-                   public_url=public, key=key, scopes=os.environ.get("AOPS_OAUTH_SCOPES") or "all-apis offline_access",
+                   public_url=public, key=key, scopes=" ".join(os.environ.get("AOPS_OAUTH_SCOPES", "").split()) or DEFAULT_SCOPES,
                    session_days=int(os.environ.get("AOPS_SESSION_DAYS") or 7), workspace=workspace)
 
     @property
