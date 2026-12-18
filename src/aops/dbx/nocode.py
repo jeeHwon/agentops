@@ -20,6 +20,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import time
 from typing import Any
 
 from .. import package
@@ -472,8 +473,18 @@ class NoCodeMixin:
             place = self.workspace(gate.get("target_workspace"))
             wc = self.client(place)
             prod_id, action = self._put_production_space(agent_id, genie, definition, spec, place)
-            live = wc.genie.get_space(prod_id, include_serialized_space=True).serialized_space
-            match = bool(live) and genie_rules.definition_hash(json.loads(live)) == genie_rules.definition_hash(definition)
+            expected = genie_rules.definition_hash(definition)
+            # The update can take a moment to become visible. Never publish an unverified definition.
+            for delay in (0, 1, 2, 4):
+                if delay:
+                    time.sleep(delay)
+                live = wc.genie.get_space(prod_id, include_serialized_space=True).serialized_space
+                if live and genie_rules.definition_hash(json.loads(live)) == expected:
+                    break
+            else:
+                raise RuntimeError(f"운영 Genie {prod_id} 정의가 승인본과 다릅니다. 운영 공간이 이미 변경되었을 수 있습니다. "
+                                   "운영 공간을 확인하고 이전 버전 복원 또는 재배포를 진행하세요")
+            match = True
             consumer = (spec.get("consumer_group") or genie.get("consumer_group") or "").strip()
             principals = [f"user:{agent['owner']}"] + [f"group:{g}" for g in dict.fromkeys(
                 x for x in (agent.get("owner_group"), consumer) if x)]

@@ -345,3 +345,33 @@ def test_register_reads_my_folder_with_the_register_rules():
     assert skipped == ["scratch (notebook)"]
     links = svc.workspace_links(Caller("dev@x.com", "t"), root, dict(files))
     assert links["open_file"] == "agent/skills/k/SKILL.md" and links["workspace_path"] == root
+
+
+@pytest.mark.parametrize("delayed", [True, False])
+def test_genie_verifies_readback_before_grants_or_publication(monkeypatch, delayed):
+    files = nocode.bundle("sales", SPEC, DEFINITION)
+    api = genie_api(DEFINITION, [])
+    reads, grants = [], []
+    def read(*args, **kwargs):
+        reads.append(1)
+        return SimpleNamespace(serialized_space=json.dumps(DEFINITION if delayed and len(reads) == 2 else {}))
+
+    api.get_space = read
+    svc = service(sql=Sql({"genie_agents": {**GENIE, "prod_space_id": "p"}}), genie=api)
+    svc.w.files.store["/version"] = package.build_entries([(r, d, 0o644) for r, d in files.items()]).data
+    svc._agent_or_404 = lambda a: AGENT
+    svc.version = lambda a, v: {"artifact_path": "/version", "source_sha256": package.files_sha256(list(files.items()))}
+    svc.production = lambda a: None
+    svc.git_production = lambda *args: None
+    svc._grant_run = lambda *args: grants.append(args) or []
+    monkeypatch.setattr(nocode.time, "sleep", lambda n: None)
+    gate = dict(gate_id="g", deployment_id="d", agent_id="sales", version="1.0.0", decision="approved",
+                upgrade_type="initial", requester="dev@x.com")
+    if delayed:
+        assert svc.run_no_code_deploy(gate)["status"] == "succeeded"
+        assert len(reads) == 2 and grants and svc.sql.atomics
+    else:
+        with pytest.raises(RuntimeError, match="승인본"):
+            svc.run_no_code_deploy(gate)
+        assert len(reads) == 4 and not grants and not svc.sql.atomics
+        assert "status = 'failed'" in svc.sql.statements[-1][0]
