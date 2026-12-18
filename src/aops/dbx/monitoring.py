@@ -16,6 +16,7 @@ from typing import Any
 
 from .. import package
 from .base import now_id
+from .dispatch import run_status
 
 STUCK_MINUTES = 60
 JOBS = ("evaluate", "deploy", "collect", "integrity")
@@ -140,10 +141,9 @@ class MonitoringMixin:
                     entry["job_id"] = found.job_id
                     run = next(iter(self.w.jobs.list_runs(job_id=found.job_id, limit=1)), None)
                     if run:
-                        state = run.state
+                        state, result = run_status(run)
                         entry["last"] = {"run_id": run.run_id, "url": run.run_page_url, "start_time": run.start_time,
-                                         "state": getattr(getattr(state, "life_cycle_state", None), "value", None),
-                                         "result": getattr(getattr(state, "result_state", None), "value", None)}
+                                         "state": state, "result": result}
             except Exception as error:
                 entry["error"] = f"{type(error).__name__}"
             jobs.append(entry)

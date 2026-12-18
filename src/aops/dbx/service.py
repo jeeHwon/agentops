@@ -29,6 +29,7 @@ from ..hashing import skills_sha256
 from . import code, gate_eval, genie_rules, nocode, review
 from .base import AGENT_COLUMNS, AGENT_ID, CRITICALITY, SENSITIVITY, VERSION_COLUMNS, Caller, ServiceError, clean_note, gate_open_error, now_id
 from .progress import Progress
+from .dispatch import DispatchMixin, run_status
 from .git import GitHub, GitSettings, commit_message, proxy_transport
 from .browse import BrowseMixin
 from .clients import WorkspacesMixin
@@ -111,7 +112,7 @@ class Config:
         return self.registry.split(".")[1]
 
 
-class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMixin, MonitoringMixin, BrowseMixin, WorkspacesMixin):
+class Service(DispatchMixin, NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMixin, MonitoringMixin, BrowseMixin, WorkspacesMixin):
     def __init__(self, config: Config, workspace: Any = None):
         from databricks.sdk import WorkspaceClient
 
@@ -996,19 +997,25 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
                 raise  # the same snapshot was taken before: same name, same content
         return sha
 
-    def _start_run(self, caller: Caller, agent_id: str, version: str, sha: str, *, policy_version: int | None = None) -> dict[str, Any]:
+    def _start_run(self, caller: Caller, agent_id: str, version: str, sha: str, *,
+                   policy_version: int | None = None, gate_id: str | None = None) -> dict[str, Any]:
         """An evaluate Job run on the content with this hash (a registered version, or a snapshot), under the agent's policy."""
         if policy_version is None:
             policy_version, _ = self.policy_for(agent_id)
         run_id = now_id()
-        self.sql.run(
-            f"INSERT INTO {self.sql.table('validation_runs')} VALUES (:r, :a, :v, :sha, :p, 'job', 'queued', NULL, NULL, NULL, NULL, "
-            ":by, current_timestamp(), NULL)",
-            {"r": run_id, "a": agent_id, "v": version, "sha": sha, "p": policy_version, "by": caller.email},
-        )
-        job_run = self._run_job("evaluate", run_id)
-        self.sql.run(f"UPDATE {self.sql.table('validation_runs')} SET job_run_id = :j WHERE validation_run_id = :r",
-                     {"j": job_run, "r": run_id})
+        job_id = self._job("evaluate")
+        self.ensure_collect_job()  # recover even the first evaluation before production exists
+        statements = [(
+            f"INSERT INTO {self.sql.table('validation_runs')} VALUES (:r, :a, :v, :sha, :p, 'job', 'queued', NULL, "
+            "parse_json(:meta), NULL, NULL, :by, current_timestamp(), NULL)",
+            {"r": run_id, "a": agent_id, "v": version, "sha": sha, "p": policy_version, "by": caller.email,
+             "meta": {"dispatch_job_id": job_id}})]
+        if gate_id:
+            statements.append((f"UPDATE {self.sql.table('release_gates')} SET validation_run_id = :r, "
+                               "updated_at = current_timestamp() WHERE gate_id = :g AND decision = 'validating'",
+                               {"g": gate_id, "r": run_id}))
+        self.sql.atomic(statements)
+        self._dispatch("evaluate", job_id, run_id, run_id)
         return self.evaluation(run_id)
 
     def _progress_path(self, run_id: str) -> str:
@@ -1037,13 +1044,13 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
             document = json.loads(self.w.files.download(self._progress_path(run_id)).contents.read())
         except Exception:
             document = None
-        if document:
+        if document and (not finished or document.get("status") == "done"):
             return {**document, "run_status": run.get("status")}
         job = None
         if run.get("job_run_id"):
             try:
                 found = self.w.jobs.get_run(int(run["job_run_id"]))
-                state = found.state.life_cycle_state.value if found.state and found.state.life_cycle_state else None
+                state, _ = run_status(found)
                 job = {"state": state, "url": found.run_page_url}
             except Exception:
                 job = None
@@ -1277,8 +1284,14 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         if policy["validation_mode"] == "exempt" or passed:
             self._after_gate(gate_id, passed["validation_run_id"] if passed else None)
         else:
-            run = self._start_run(caller, agent_id, target["version"], target["source_sha256"], policy_version=policy_version)
-            self._set_gate(gate_id, validation_run_id=run["validation_run_id"])
+            try:
+                self._start_run(caller, agent_id, target["version"], target["source_sha256"],
+                                policy_version=policy_version, gate_id=gate_id)
+            except Exception:
+                self.sql.update(f"UPDATE {self.sql.table('release_gates')} SET decision = 'rejected', "
+                                "decision_reason = '평가 준비 실패', updated_at = current_timestamp() "
+                                "WHERE gate_id = :g AND decision = 'validating' AND validation_run_id IS NULL", {"g": gate_id})
+                raise
             threading.Thread(target=self._follow, args=(gate_id,), daemon=True).start()
         return self.gate(gate_id)
 
@@ -1540,24 +1553,27 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
             except Exception:
                 pass
         deployment_id = now_id()
-        if not self.sql.update(f"UPDATE {self.sql.table('release_gates')} SET decision = 'approved', deployment_id = :d, "
-                               "updated_at = current_timestamp() WHERE gate_id = :g AND decision = 'pending_approval'",
-                               {"g": gate["gate_id"], "d": deployment_id}):
-            return
         is_code = (self.agent(gate["agent_id"]) or {}).get("build_type") == "code"
+        job_id = None
+        setup_error = None
+        if not is_code:
+            try:
+                job_id = self._job("deploy")
+            except Exception as error:
+                setup_error = f"배포 Job 준비 실패 ({type(error).__name__})"
+        detail = {"gate_id": gate["gate_id"], "approval_mode": gate["approval_mode"],
+                  **({"exception": exception} if exception else {})}
+        if not self._claim_deployment(gate, deployment_id, actor, detail, job_id):
+            return
+        if setup_error:
+            self._job_failure("deploy", deployment_id, setup_error)
+            return
         if is_code:
-            CODE_DEPLOYS.add(gate["gate_id"])  # before the row exists, so a status read never takes it for a lost deploy
-        self.sql.run(f"INSERT INTO {self.sql.table('deployments')} VALUES (:d, :g, :a, :v, 'production', NULL, NULL, 'running', NULL, "
-                     "NULL, current_timestamp(), NULL)", {"d": deployment_id, "g": gate["gate_id"], "a": gate["agent_id"], "v": gate["version"]})
-        self.event(gate["agent_id"], gate["version"], "gate_approved", actor,
-                   {"gate_id": gate["gate_id"], "approval_mode": gate["approval_mode"], **({"exception": exception} if exception else {})})
-        if is_code:
+            CODE_DEPLOYS.add(gate["gate_id"])
             # `agentbricks deploy` drives the databricks CLI, which only works here (inside the app), not in a Job
             threading.Thread(target=self._code_deploy_thread, args=(gate["gate_id"],), daemon=True).start()
             return
-        job_run = self._run_job("deploy", gate["gate_id"])
-        self.sql.run(f"UPDATE {self.sql.table('deployments')} SET job_run_id = :j WHERE deployment_id = :d",
-                     {"j": job_run, "d": deployment_id})
+        self._dispatch("deploy", job_id, gate["gate_id"], deployment_id)
 
     # ── archive ─────────────────────────────────────────────────────────────
 
@@ -2095,11 +2111,6 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         if not target:
             raise ServiceError(404, "not_found", f"등록된 버전이 없습니다: {agent_id} {version or ''}".strip(), "aops register")
         return target
-
-    def _run_job(self, kind: str, target_id: str) -> int:
-        job_id = self._job(kind)
-        run = self.w.jobs.run_now(job_id, job_parameters={"id": target_id})
-        return run.run_id
 
     def production_experiment(self, agent: dict[str, Any], place: Any, wc: Any) -> str:
         """Where a code agent's production traces go: the agent folder when production is the project's workspace

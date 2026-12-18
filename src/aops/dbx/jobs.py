@@ -108,13 +108,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n결과: run_id {report['run_id']} → {args.registry}.integrity_checks", flush=True)
         return 0
     if args.kind == "collect":
+        try:
+            recovery_errors = service.reconcile_jobs()
+        except Exception as error:
+            print(f"Job 상태 확인 실패 ({type(error).__name__})", flush=True)
+            recovery_errors = 1
         report = service.collect_traces()
         print("aops collect — 트레이스 수집", flush=True)
         for source in report["sources"]:
             print(f"  {source['agent_id']:<28} {source['env']:<4} {source['experiment']}  +{source['added']}"
                   + (f"  ! {source['error']}" if source.get("error") else f"  ({source['note']})" if source.get("note") else ""), flush=True)
         print(f"\n결과: {report['added']}개 → {args.registry}.aops_traces", flush=True)
-        return 1 if any(s.get("error") for s in report["sources"]) and not report["added"] else 0
+        return 1 if recovery_errors or (any(s.get("error") for s in report["sources"]) and not report["added"]) else 0
     if args.kind in ("evaluate", "validate"):
         report = service.run_evaluation(args.id)
         print_validation(args.id, args.registry, report)

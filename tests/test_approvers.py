@@ -224,20 +224,20 @@ def test_concurrent_approvers_count_all_committed_votes():
             barrier.wait()
             voters.add(params["by"])
 
-    def claim(statement, params):
+    def claim(gate, deployment_id, actor, detail, job_id):
         with lock:
             if starts:
                 return 0
-            starts.append(params["d"])
+            starts.append(deployment_id)
             return 1
 
     svc.sql.run = save
-    svc.sql.update = claim
+    svc._claim_deployment = claim
     svc.filled_seats = lambda g: {"open": len(voters)}
     svc._job = lambda kind: 1
     svc.event = lambda *args: None
     jobs = []
-    svc._run_job = lambda kind, target: jobs.append(target) or 1
+    svc._dispatch = lambda kind, job_id, target, row_id: jobs.append(target)
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(lambda who: svc.approve(Caller(who), "g1", seen_run="r1"), ["a@x.com", "b@x.com"]))
     assert len(voters) == 2 and len(starts) == 1 and jobs == ["g1"]

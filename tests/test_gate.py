@@ -362,9 +362,10 @@ def test_model_names_are_unity_gateway_model_services():
 def test_pinned_policy_is_used_even_when_the_active_one_changes():
     svc = gate_service(skill_files())
     svc.policy_for = lambda agent: pytest.fail("must use the request's policy")
-    svc._run_job = lambda *args: 77
+    svc._job = lambda kind: 42
+    svc._dispatch = lambda *args: None
     svc._start_run(Caller("dev@x.com"), "a", "1.0.0", "sha", policy_version=3)
-    assert svc.sql.statements[0][1]["p"] == 3
+    assert svc.sql.atomics[0][0][1]["p"] == 3
 
 
 def test_policy_mismatch_rejects_even_an_otherwise_passing_evaluation():
