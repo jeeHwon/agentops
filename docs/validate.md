@@ -91,7 +91,7 @@
 
 | 규칙 | 수준 | 보는 것 | 고치는 곳 |
 | --- | --- | --- | --- |
-| `sources.count` | ERROR | 데이터 소스(테이블·메트릭 뷰)가 1~30개 | Data → 테이블 추가·정리 (Genie 한도 30개) |
+| `sources.count` | ERROR | 데이터 소스(테이블·뷰·메트릭 뷰)가 1~50개 | Data → 테이블 추가·정리 (Genie 한도 50개) |
 | `columns.pii_hidden` | ERROR | 개인정보로 보이는 컬럼(이름·UC 태그)이 숨겨져 있다 | Data → 테이블 → 컬럼 숨김(Hide) |
 | `snippets.qualified` | ERROR | SQL 표현식이 테이블.컬럼 형태다 | Instructions → SQL Expressions를 테이블.컬럼 형태로 |
 | `examples.count` | ERROR | 예제 질문·SQL이 5개 이상 | Instructions → SQL Queries에 예제 질문·SQL 추가 |

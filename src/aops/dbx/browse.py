@@ -9,7 +9,7 @@ The new-agent screen picks from these instead of typing names:
 
 The server never lists these as itself: what the requester cannot use, the screen does not offer. The one
 check it makes as itself is whether the aops service principal can read a picked table: the production
-Genie space runs with the service principal's rights, so a table it cannot SELECT stops the first deploy.
+Genie space is deployed by the service principal. Each consumer also needs access to its data.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import urllib.parse
 from typing import Any
 
 from .base import Caller
+from .genie_rules import MAX_SOURCES
 
 CATALOG_SCOPE = "catalog.catalogs:read"
 SCHEMA_SCOPE = "catalog.schemas:read"
@@ -105,7 +106,7 @@ class BrowseMixin:
         requester can see with their own token, so the check tells nothing about tables hidden from them."""
         me = self._service_user()
         out = []
-        for name in list(dict.fromkeys(tables))[:30]:
+        for name in list(dict.fromkeys(tables))[:MAX_SOURCES]:
             quoted = urllib.parse.quote(name, safe="")
             mine = (self._as_user(caller.token, "GET", f"/api/2.1/unity-catalog/tables/{quoted}?include_browse=false", host=caller.host)
                     if caller.token else {"status": 401})
@@ -122,7 +123,7 @@ class BrowseMixin:
             ok = bool(READS & set(privileges))
             out.append({"full_name": name, "status": "ok" if ok else "missing",
                         "detail": "aops 서비스 주체가 SELECT할 수 있습니다" if ok else
-                        "aops 서비스 주체에 SELECT가 없습니다. 운영용 Genie는 서비스 주체 권한으로 만들고 돌기 때문에, 첫 배포 전에 데이터 주인이 "
+                        "aops 서비스 주체에 SELECT가 없습니다. 운영용 Genie를 배포하기 전에 데이터 소유자가 "
                         "SELECT(와 USE CATALOG·USE SCHEMA)를 주어야 합니다"})
         return out
 

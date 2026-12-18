@@ -107,7 +107,7 @@ interface Picked {
   kind: 'table' | 'metric_view';
 }
 
-const MAX_TABLES = 30;
+const MAX_TABLES = 50;
 
 /** The production Genie runs as the aops service principal: say early which picked tables it cannot read. */
 function ServiceAccess({ tables }: { tables: string[] }) {
@@ -131,7 +131,7 @@ function ServiceAccess({ tables }: { tables: string[] }) {
       type="warning"
       closable={false}
       message="aops 서비스 주체가 읽지 못하는 테이블이 있습니다"
-      description={`${missing.join(', ')} · 운영용 Genie는 서비스 주체 권한으로 돌아 첫 배포가 막힙니다. 관리자에게 SELECT를 요청하세요.`}
+      description={`${missing.join(', ')} · 배포 전에 서비스 주체의 SELECT 권한을 확인하세요. Genie 사용자도 모든 데이터 소스에 SELECT가 필요합니다.`}
     />
   );
 }

@@ -30,7 +30,7 @@ class AgentCreate(BaseModel):
         None, description="no_code: new(테이블로 새로 만들기) · copy(genie_space_id를 에이전트 폴더로 복사) · move(genie_space_id를 에이전트 폴더로 옮기기). "
                           "비우면 genie_space_id가 있을 때 copy, 없으면 new")
     tables: list[str] = Field(default_factory=list, examples=[["main.sales.orders"]],
-                              description="no_code new: 데이터 소스 <catalog>.<schema>.<table>. 메트릭 뷰와 합쳐 1~30개. 화면은 내가 SELECT할 수 있는 것에서 고른다")
+                              description="no_code new: 데이터 소스 <catalog>.<schema>.<table>. 메트릭 뷰와 합쳐 1~50개. 화면은 내가 SELECT할 수 있는 것에서 고른다")
     metric_views: list[str] = Field(default_factory=list, examples=[["main.sales.revenue_metrics"]],
                                     description="no_code new: 데이터 소스 중 메트릭 뷰 (Genie 정의의 metric_views)")
     warehouse_id: str | None = Field(None, description="no_code: Genie가 쓸 SQL warehouse. 비우면 복사 원본이나 aops 서버의 warehouse")

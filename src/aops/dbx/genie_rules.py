@@ -14,13 +14,15 @@ import json
 import re
 from typing import Any
 
+MAX_SOURCES = 50  # Genie Agent tables, views and metric views combined
 PII_PATTERNS = ("card", "ssn", "jumin", "resident", "phone", "mobile", "email", "address", "passport", "birth",
                 "주민", "연락처", "전화", "휴대", "이메일", "주소", "여권", "계좌", "생년")
 SECTIONS = ("## PURPOSE", "## CONSTRAINTS", "Instructions you must follow when providing summaries")
 
 # id: level (error | warn | off), values, what it checks and where to fix it in the Genie screen
 RULES: dict[str, dict[str, Any]] = {
-    "sources.count": {"level": "error", "min": 1, "max": 30, "check": "데이터 소스(테이블·메트릭 뷰)가 1~30개", "fix": "Data → 테이블 추가·정리 (Genie 한도 30개)"},
+    "sources.count": {"level": "error", "min": 1, "max": MAX_SOURCES, "check": f"데이터 소스(테이블·뷰·메트릭 뷰)가 1~{MAX_SOURCES}개",
+                      "fix": f"Data → 테이블 추가·정리 (Genie 한도 {MAX_SOURCES}개)"},
     "columns.pii_hidden": {"level": "error", "check": "개인정보로 보이는 컬럼(이름·UC 태그)이 숨겨져 있다", "fix": "Data → 테이블 → 컬럼 숨김(Hide)"},
     "snippets.qualified": {"level": "error", "check": "SQL 표현식이 테이블.컬럼 형태다", "fix": "Instructions → SQL Expressions를 테이블.컬럼 형태로"},
     "examples.count": {"level": "error", "min": 5, "check": "예제 질문·SQL이 5개 이상", "fix": "Instructions → SQL Queries에 예제 질문·SQL 추가"},

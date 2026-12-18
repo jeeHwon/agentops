@@ -192,8 +192,8 @@ class NoCodeMixin:
         if mode == "new":
             picked = tables + metric_views
             bad = [t for t in picked if not TABLE.match(t)]
-            if not picked or bad or len(picked) > 30:
-                raise ServiceError(400, "bad_tables", "테이블(메트릭 뷰 포함)을 <catalog>.<schema>.<table> 형태로 1~30개 고르세요"
+            if not picked or bad or len(picked) > genie_rules.MAX_SOURCES:
+                raise ServiceError(400, "bad_tables", f"테이블(뷰·메트릭 뷰 포함)을 <catalog>.<schema>.<table> 형태로 1~{genie_rules.MAX_SOURCES}개 고르세요"
                                    + (f" (형태가 다른 것: {', '.join(bad[:3])})" if bad else ""), "aops init")
         elif mode in ("copy", "move"):
             if not SPACE_ID.match(source):
