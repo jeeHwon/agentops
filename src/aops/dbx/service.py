@@ -2150,7 +2150,7 @@ class Service(DispatchMixin, NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppM
             }
         if kind == "collect":
             minutes = int((self.settings().get("trace") or {}).get("interval_minutes") or 60)
-            description = ("aops 트레이스 수집. 정해진 주기로 운영 에이전트의 실험(정책이 정하면 개발 실험도)에서 새 트레이스를 "
+            description = ("aops 트레이스 수집과 평가·배포 Job 제출 복구. 정해진 주기로 운영 에이전트의 실험(정책이 정하면 개발 실험도)에서 새 트레이스를 "
                            f"{registry}.aops_traces로 모읍니다. 빠진 aops 키는 실험과 에이전트의 짝으로 채웁니다.\n"
                            f"실행 코드: {wheel} 의 aops-job → aops.dbx.traces.TracesMixin.collect_traces")
             cron = f"0 */{minutes} * * * ?" if minutes < 60 else f"0 0 */{max(1, minutes // 60)} * * ?"

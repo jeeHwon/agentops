@@ -271,7 +271,7 @@ class TracesMixin:
             f"ORDER BY input_tokens + output_tokens DESC", params)
 
     def ensure_collect_job(self) -> int | None:
-        """The scheduled collection Job (made the first time something goes to production). Never fails a deploy."""
+        """Prepare the scheduled collector for trace ingestion and Job recovery, starting at the first evaluation."""
         try:
             return self._job("collect")  # type: ignore[attr-defined]
         except Exception:
