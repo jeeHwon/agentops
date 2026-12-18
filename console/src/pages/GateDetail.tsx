@@ -26,6 +26,7 @@ import { enc, Framed, StatusTag } from '../ui';
 interface GateDetail extends Gate {
   validation_policy_mode: string;
   approvals: number;
+  approved_by?: string | null;
   required_approvals: number;
   target_workspace?: string | null;
   reason?: string | null;
@@ -111,7 +112,7 @@ export function GateDetailPage({ id, me }: { id: string; me: Me | null }): JSX.E
   const deployStatus = g.deployment_status === 'succeeded' ? 'completed' : g.deployment_status === 'failed' ? 'error' : g.deployment_status === 'running' ? 'loading' : 'upcoming';
   const steps = [
     ...(archive ? [] : [{ title: '평가', status: evalStatus as 'completed' }]),
-    { title: '승인', status: approveStatus as 'completed', description: g.decision === 'approved' ? `${g.approvals}/${g.required_approvals}` : undefined },
+    { title: '승인', status: approveStatus as 'completed', description: g.decision === 'approved' ? (g.approved_by === 'policy:auto' ? '자동 승인' : `승인자 ${g.approvals}명`) : undefined },
     { title: archive ? '운영 내리기' : '운영 반영', status: (archive && g.decision === 'approved' ? 'completed' : deployStatus) as 'completed' },
   ];
   const current = Math.max(0, steps.findIndex((s) => s.status !== 'completed'));
@@ -188,6 +189,7 @@ export function GateDetailPage({ id, me }: { id: string; me: Me | null }): JSX.E
           {g.history.map((h, i) => (
             <div key={i}>
               {h.decision === 'approve' ? '승인' : '반려'} · {h.approver} · {when(h.decided_at)}
+              {h.comment && <div css={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{h.comment}</div>}
             </div>
           ))}
         </KeyValueListItem>

@@ -1865,6 +1865,11 @@ class Service(DispatchMixin, NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppM
         row["plan"] = record.get("plan")
         return row
 
+    def approval_history(self, gate_id: str) -> list[dict[str, Any]]:
+        return self.sql.run(f"SELECT approval_id, gate_id, approver, decision, comment, channel, decided_at "
+                            f"FROM {self.sql.table('approvals')} WHERE gate_id = :g ORDER BY decided_at, approval_id",
+                            {"g": gate_id})
+
     def gate_record(self, gate_id: str) -> dict[str, Any]:
         """What the request was made with (its gate_requested record): named approvers, the production workspace."""
         row = self.sql.one(f"SELECT detail FROM {self.sql.table('agent_events')} WHERE event_type = 'gate_requested' "
