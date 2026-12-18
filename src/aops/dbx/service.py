@@ -280,8 +280,10 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
 
     def policy_at(self, version: int | None) -> dict[str, Any]:
         """The policy a request or an evaluation was made under (its version), whatever its name."""
-        if not version:
+        if version is None:
             return self.policy()[1]
+        if int(version) == 0:
+            return {**DEFAULT_POLICY, "name": "default", "security_levels": self.settings().get("security_levels")}
         row = self.sql.one(f"SELECT * FROM {self.sql.table('policies')} WHERE policy_version = :v", {"v": int(version)})
         if not row:
             return self.policy()[1]
@@ -994,9 +996,10 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
                 raise  # the same snapshot was taken before: same name, same content
         return sha
 
-    def _start_run(self, caller: Caller, agent_id: str, version: str, sha: str) -> dict[str, Any]:
+    def _start_run(self, caller: Caller, agent_id: str, version: str, sha: str, *, policy_version: int | None = None) -> dict[str, Any]:
         """An evaluate Job run on the content with this hash (a registered version, or a snapshot), under the agent's policy."""
-        policy_version, _ = self.policy_for(agent_id)
+        if policy_version is None:
+            policy_version, _ = self.policy_for(agent_id)
         run_id = now_id()
         self.sql.run(
             f"INSERT INTO {self.sql.table('validation_runs')} VALUES (:r, :a, :v, :sha, :p, 'job', 'queued', NULL, NULL, NULL, NULL, "
@@ -1143,7 +1146,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
                         steps.append({"name": "evaluate", "status": "skipped", "detail": "요청한 뒤 개발용 정의가 바뀌어 벤치마크를 돌리지 않았습니다"})
                     else:
                         steps.append({"name": "evaluate", "status": "skipped",
-                                      "detail": "개발용 Genie가 지금 이 버전과 달라 벤치마크를 돌리지 않았습니다 (이 버전이 운영에 나갈 때의 평가를 따릅니다)"})
+                                      "detail": "개발용 Genie가 이 버전과 달라 벤치마크를 실행하지 못했습니다. 승인자의 확인이 필요합니다"})
                 elif kind == "code":
                     steps.append(self.tool_access_step(files, spec))
                     steps.append(gate_eval.skipped_for_code())
@@ -1274,7 +1277,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         if policy["validation_mode"] == "exempt" or passed:
             self._after_gate(gate_id, passed["validation_run_id"] if passed else None)
         else:
-            run = self.start_evaluation(caller, agent_id, target["version"])
+            run = self._start_run(caller, agent_id, target["version"], target["source_sha256"], policy_version=policy_version)
             self._set_gate(gate_id, validation_run_id=run["validation_run_id"])
             threading.Thread(target=self._follow, args=(gate_id,), daemon=True).start()
         return self.gate(gate_id)
@@ -1293,7 +1296,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         if not target:
             return None
         # by content, not only by number
-        rows = self.sql.run(f"SELECT validation_run_id, to_json(checks:review:prompts) AS prompts FROM {self.sql.table('validation_runs')} "
+        rows = self.sql.run(f"SELECT validation_run_id, steps, to_json(checks:review:prompts) AS prompts FROM {self.sql.table('validation_runs')} "
                             "WHERE agent_id = :a AND version = :v AND source_sha256 = :sha AND policy_version = :p AND status = 'passed' "
                             f"AND mode = 'job' {WITH_REVIEW} ORDER BY started_at DESC LIMIT 5",
                             {"a": agent_id, "v": version, "sha": target["source_sha256"], "p": policy_version})
@@ -1301,6 +1304,9 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
             return None
         now = {k: v["version"] for k, v in self.active_prompts().items()}
         for row in rows:
+            if any(s.get("name") == "evaluate" and s.get("status") == "skipped" for s in loads(row.get("steps")) or []):
+                if (self.agent(agent_id) or {}).get("build_type") == "no_code":
+                    continue
             used = loads(row.get("prompts")) or {}
             if all(now.get(k) == v for k, v in used.items() if k != "policy"):
                 return row
@@ -1324,6 +1330,8 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         run = self.evaluation(gate["validation_run_id"])
         if run["status"] not in ("passed", "failed", "stale", "error"):
             return gate
+        if gate.get("policy_version") is not None and run.get("policy_version") != int(gate["policy_version"]):
+            run = {**run, "status": "stale", "failure_reason": "요청과 평가의 정책 버전이 다릅니다. 다시 요청하세요"}
         if run["status"] == "passed":
             self._after_gate(gate_id, run["validation_run_id"])
         elif run["status"] == "failed" and gate["validation_policy_mode"] == "optional":
@@ -1367,6 +1375,9 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
                 parts.append("내용 검토 부적합" if s.get("verdict") == "fail" else "내용 검토를 하지 못함")
             elif s["name"] == "review" and s.get("recommendation") in ("changes", "reject"):
                 parts.append(f"검토 모델 권고 {s['recommendation']}")
+            elif s["name"] == "evaluate" and s["status"] == "skipped":
+                if (self.agent(run["agent_id"]) or {}).get("build_type") == "no_code":
+                    parts.append("Genie 벤치마크 미실행")
             elif s["status"] == "failed":
                 parts.append("품질 평가 기준 미달" if s["name"] == "evaluate" else s["name"])
         return "승인자 판단 필요: " + ", ".join(parts) + " (리포트 확인)" if parts else None
