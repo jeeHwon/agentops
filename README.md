@@ -92,6 +92,7 @@ aops load price-helper && cd price-helper && aops run "<질문>"
 
 ## 문서
 
+- [Databricks 호환성과 업그레이드](docs/compatibility.md)에서 OAuth 이전, 지원 버전과 배포 전 확인 사항을 안내합니다.
 - [개요](docs/overview.md): 개념(에디션, 워크스페이스 역할, 프로젝트, 개인용·조직용, 정책)과 단계별 Databricks 기능
 - [명령어](docs/commands.md): 전체 명령과 옵션
 - [console 화면](docs/console.md): 화면별로 하는 일과 대응하는 명령

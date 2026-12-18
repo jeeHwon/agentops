@@ -29,8 +29,9 @@ from ..hashing import skills_sha256
 from . import code, gate_eval, genie_rules, nocode, review
 from .base import AGENT_COLUMNS, AGENT_ID, CRITICALITY, SENSITIVITY, VERSION_COLUMNS, Caller, ServiceError, clean_note, gate_open_error, now_id
 from .progress import Progress
+from .dispatch import DispatchMixin, run_status
 from .git import GitHub, GitSettings, commit_message, proxy_transport
-from .browse import BrowseMixin
+from .browse import BrowseMixin, effective_privileges, grant_assignments
 from .clients import WorkspacesMixin
 from .devapp import DevAppMixin, trace_keys
 from .traces import TracesMixin
@@ -111,7 +112,7 @@ class Config:
         return self.registry.split(".")[1]
 
 
-class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMixin, MonitoringMixin, BrowseMixin, WorkspacesMixin):
+class Service(DispatchMixin, NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMixin, MonitoringMixin, BrowseMixin, WorkspacesMixin):
     def __init__(self, config: Config, workspace: Any = None):
         from databricks.sdk import WorkspaceClient
 
@@ -280,8 +281,10 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
 
     def policy_at(self, version: int | None) -> dict[str, Any]:
         """The policy a request or an evaluation was made under (its version), whatever its name."""
-        if not version:
+        if version is None:
             return self.policy()[1]
+        if int(version) == 0:
+            return {**DEFAULT_POLICY, "name": "default", "security_levels": self.settings().get("security_levels")}
         row = self.sql.one(f"SELECT * FROM {self.sql.table('policies')} WHERE policy_version = :v", {"v": int(version)})
         if not row:
             return self.policy()[1]
@@ -900,10 +903,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
 
     def _remote_files(self, base: str, prefix: str = "") -> list[str]:
         out = []
-        try:
-            entries = list(self.w.files.list_directory_contents(f"{base}/{prefix}".rstrip("/")))
-        except Exception:
-            return out
+        entries = self.w.files.list_directory_contents(f"{base}/{prefix}".rstrip("/"))
         for entry in entries:
             rel = entry.path[len(base) + 1:]
             if entry.is_directory:
@@ -997,18 +997,25 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
                 raise  # the same snapshot was taken before: same name, same content
         return sha
 
-    def _start_run(self, caller: Caller, agent_id: str, version: str, sha: str) -> dict[str, Any]:
+    def _start_run(self, caller: Caller, agent_id: str, version: str, sha: str, *,
+                   policy_version: int | None = None, gate_id: str | None = None) -> dict[str, Any]:
         """An evaluate Job run on the content with this hash (a registered version, or a snapshot), under the agent's policy."""
-        policy_version, _ = self.policy_for(agent_id)
+        if policy_version is None:
+            policy_version, _ = self.policy_for(agent_id)
         run_id = now_id()
-        self.sql.run(
-            f"INSERT INTO {self.sql.table('validation_runs')} VALUES (:r, :a, :v, :sha, :p, 'job', 'queued', NULL, NULL, NULL, NULL, "
-            ":by, current_timestamp(), NULL)",
-            {"r": run_id, "a": agent_id, "v": version, "sha": sha, "p": policy_version, "by": caller.email},
-        )
-        job_run = self._run_job("evaluate", run_id)
-        self.sql.run(f"UPDATE {self.sql.table('validation_runs')} SET job_run_id = :j WHERE validation_run_id = :r",
-                     {"j": job_run, "r": run_id})
+        job_id = self._job("evaluate")
+        self.ensure_collect_job()  # recover even the first evaluation before production exists
+        statements = [(
+            f"INSERT INTO {self.sql.table('validation_runs')} VALUES (:r, :a, :v, :sha, :p, 'job', 'queued', NULL, "
+            "parse_json(:meta), NULL, NULL, :by, current_timestamp(), NULL)",
+            {"r": run_id, "a": agent_id, "v": version, "sha": sha, "p": policy_version, "by": caller.email,
+             "meta": {"dispatch_job_id": job_id}})]
+        if gate_id:
+            statements.append((f"UPDATE {self.sql.table('release_gates')} SET validation_run_id = :r, "
+                               "updated_at = current_timestamp() WHERE gate_id = :g AND decision = 'validating'",
+                               {"g": gate_id, "r": run_id}))
+        self.sql.atomic(statements)
+        self._dispatch("evaluate", job_id, run_id, run_id)
         return self.evaluation(run_id)
 
     def _progress_path(self, run_id: str) -> str:
@@ -1037,13 +1044,13 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
             document = json.loads(self.w.files.download(self._progress_path(run_id)).contents.read())
         except Exception:
             document = None
-        if document:
+        if document and (not finished or document.get("status") == "done"):
             return {**document, "run_status": run.get("status")}
         job = None
         if run.get("job_run_id"):
             try:
                 found = self.w.jobs.get_run(int(run["job_run_id"]))
-                state = found.state.life_cycle_state.value if found.state and found.state.life_cycle_state else None
+                state, _ = run_status(found)
                 job = {"state": state, "url": found.run_page_url}
             except Exception:
                 job = None
@@ -1146,7 +1153,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
                         steps.append({"name": "evaluate", "status": "skipped", "detail": "요청한 뒤 개발용 정의가 바뀌어 벤치마크를 돌리지 않았습니다"})
                     else:
                         steps.append({"name": "evaluate", "status": "skipped",
-                                      "detail": "개발용 Genie가 지금 이 버전과 달라 벤치마크를 돌리지 않았습니다 (이 버전이 운영에 나갈 때의 평가를 따릅니다)"})
+                                      "detail": "개발용 Genie가 이 버전과 달라 벤치마크를 실행하지 못했습니다. 승인자의 확인이 필요합니다"})
                 elif kind == "code":
                     steps.append(self.tool_access_step(files, spec))
                     steps.append(gate_eval.skipped_for_code())
@@ -1222,15 +1229,17 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
                 else f"선언 도구 {len(tools)}개를 aops 서비스 주체가 운영 워크스페이스에서 찾았습니다 (운영 반영 때 앱에 권한을 줌)"}
 
     def _eval_baseline(self, agent_id: str) -> dict[str, str] | None:
-        """The production version's evaluation results (question → assessment). None when nothing is in production."""
+        """Use the last production-content run with actual results. Skipped benchmarks have no rows."""
         production = self.production(agent_id)
         if not production:
             return None
         target = self.version(agent_id, production["current_version"]) or {}
         rows = self.sql.run(
             f"SELECT r.question_id, r.assessment FROM {self.sql.table('eval_results')} r WHERE r.validation_run_id = ("
-            f"SELECT max_by(v.validation_run_id, v.started_at) FROM {self.sql.table('validation_runs')} v "
-            "WHERE v.agent_id = :a AND v.source_sha256 = :sha AND v.status = 'passed')",
+            f"SELECT v.validation_run_id FROM {self.sql.table('validation_runs')} v "
+            "WHERE v.agent_id = :a AND v.source_sha256 = :sha AND v.status = 'passed' "
+            f"AND EXISTS (SELECT 1 FROM {self.sql.table('eval_results')} e WHERE e.validation_run_id = v.validation_run_id) "
+            "ORDER BY v.started_at DESC, v.validation_run_id DESC LIMIT 1)",
             {"a": agent_id, "sha": target.get("source_sha256")})
         return {row["question_id"]: row["assessment"] for row in rows}
 
@@ -1248,7 +1257,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
             return self.request_no_code_deploy(caller, agent, reason)  # the dev definition, snapshotted now
         target = self._version_or_latest(agent_id, version)
         open_gate = self._open_gate(agent_id)
-        if open_gate and open_gate["version"] == target["version"]:
+        if open_gate and open_gate.get("action") != "archive" and open_gate["version"] == target["version"]:
             return self.advance(open_gate["gate_id"])  # the same request again: keep following it
         if open_gate:
             raise gate_open_error(open_gate)
@@ -1277,18 +1286,24 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         if policy["validation_mode"] == "exempt" or passed:
             self._after_gate(gate_id, passed["validation_run_id"] if passed else None)
         else:
-            run = self.start_evaluation(caller, agent_id, target["version"])
-            self._set_gate(gate_id, validation_run_id=run["validation_run_id"])
+            try:
+                self._start_run(caller, agent_id, target["version"], target["source_sha256"],
+                                policy_version=policy_version, gate_id=gate_id)
+            except Exception:
+                self.sql.update(f"UPDATE {self.sql.table('release_gates')} SET decision = 'rejected', "
+                                "decision_reason = '평가 준비 실패', updated_at = current_timestamp() "
+                                "WHERE gate_id = :g AND decision = 'validating' AND validation_run_id IS NULL", {"g": gate_id})
+                raise
             threading.Thread(target=self._follow, args=(gate_id,), daemon=True).start()
         return self.gate(gate_id)
 
     def _open_gate(self, agent_id: str) -> dict[str, Any] | None:
         """The agent's request that is still moving: validating, waiting for approval, or deploying."""
         return self.sql.one(
-            f"SELECT g.gate_id, g.version, g.decision, g.requester, d.status AS deployment_status FROM {self.sql.table('release_gates')} g "
+            f"SELECT g.gate_id, g.version, g.decision, g.requester, g.action, d.status AS deployment_status FROM {self.sql.table('release_gates')} g "
             f"LEFT JOIN {self.sql.table('deployments')} d "
             "ON d.deployment_id = g.deployment_id WHERE g.agent_id = :a AND (g.decision IN ('validating', 'pending_approval') "
-            "OR (g.decision = 'approved' AND (d.status IS NULL OR d.status = 'running')))", {"a": agent_id})
+            "OR (coalesce(g.action, 'deploy') = 'deploy' AND g.decision = 'approved' AND (d.status IS NULL OR d.status = 'running')))", {"a": agent_id})
 
     def _passed_evaluation(self, agent_id: str, version: str, policy_version: int) -> dict[str, Any] | None:
         """A passed evaluation of the same content under the same policy version and the same admin prompts."""
@@ -1296,7 +1311,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         if not target:
             return None
         # by content, not only by number
-        rows = self.sql.run(f"SELECT validation_run_id, to_json(checks:review:prompts) AS prompts FROM {self.sql.table('validation_runs')} "
+        rows = self.sql.run(f"SELECT validation_run_id, steps, to_json(checks:review:prompts) AS prompts FROM {self.sql.table('validation_runs')} "
                             "WHERE agent_id = :a AND version = :v AND source_sha256 = :sha AND policy_version = :p AND status = 'passed' "
                             f"AND mode = 'job' {WITH_REVIEW} ORDER BY started_at DESC LIMIT 5",
                             {"a": agent_id, "v": version, "sha": target["source_sha256"], "p": policy_version})
@@ -1304,6 +1319,9 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
             return None
         now = {k: v["version"] for k, v in self.active_prompts().items()}
         for row in rows:
+            if any(s.get("name") == "evaluate" and s.get("status") == "skipped" for s in loads(row.get("steps")) or []):
+                if (self.agent(agent_id) or {}).get("build_type") == "no_code":
+                    continue
             used = loads(row.get("prompts")) or {}
             if all(now.get(k) == v for k, v in used.items() if k != "policy"):
                 return row
@@ -1327,6 +1345,8 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         run = self.evaluation(gate["validation_run_id"])
         if run["status"] not in ("passed", "failed", "stale", "error"):
             return gate
+        if gate.get("policy_version") is not None and run.get("policy_version") != int(gate["policy_version"]):
+            run = {**run, "status": "stale", "failure_reason": "요청과 평가의 정책 버전이 다릅니다. 다시 요청하세요"}
         if run["status"] == "passed":
             self._after_gate(gate_id, run["validation_run_id"])
         elif run["status"] == "failed" and gate["validation_policy_mode"] == "optional":
@@ -1370,6 +1390,9 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
                 parts.append("내용 검토 부적합" if s.get("verdict") == "fail" else "내용 검토를 하지 못함")
             elif s["name"] == "review" and s.get("recommendation") in ("changes", "reject"):
                 parts.append(f"검토 모델 권고 {s['recommendation']}")
+            elif s["name"] == "evaluate" and s["status"] == "skipped":
+                if (self.agent(run["agent_id"]) or {}).get("build_type") == "no_code":
+                    parts.append("Genie 벤치마크 미실행")
             elif s["status"] == "failed":
                 parts.append("품질 평가 기준 미달" if s["name"] == "evaluate" else s["name"])
         return "승인자 판단 필요: " + ", ".join(parts) + " (리포트 확인)" if parts else None
@@ -1400,7 +1423,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         """Approvals so far, per slot (an approval from before slots fills the open one; one approval can fill
         several slots, kept as "rule1,named")."""
         try:
-            rows = self.sql.run(f"SELECT s AS slot, count(DISTINCT approver) AS n FROM {self.sql.table('approvals')} "
+            rows = self.sql.run(f"SELECT s AS slot, count(DISTINCT lower(approver)) AS n FROM {self.sql.table('approvals')} "
                                 "LATERAL VIEW explode(split(coalesce(slot, 'open'), ',')) t AS s "
                                 "WHERE gate_id = :g AND decision = 'approve' AND approver <> 'policy:auto' GROUP BY 1", {"g": gate_id})
         except Exception as error:
@@ -1430,7 +1453,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         if to_approve:  # filtered by named approvers below, so read every waiting request first
             limit = 1000
         rows = self.sql.run(
-            f"SELECT g.*, d.status AS deployment_status, (SELECT count(*) FROM {self.sql.table('approvals')} a "
+            f"SELECT g.*, d.status AS deployment_status, (SELECT count(DISTINCT lower(a.approver)) FROM {self.sql.table('approvals')} a "
             f"WHERE a.gate_id = g.gate_id AND a.decision = 'approve') AS approvals, (SELECT max(v.checks:review:verdict::string) FROM "
             f"{self.sql.table('validation_runs')} v WHERE v.validation_run_id = g.validation_run_id) AS review_verdict "
             f"FROM {self.sql.table('release_gates')} g "
@@ -1503,7 +1526,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         if gate.get("validation_run_id") and seen_run != gate["validation_run_id"]:
             raise ServiceError(409, "report_not_read", "이 요청의 평가 리포트를 확인한 뒤 승인하세요 (본 리포트의 validation_run_id를 함께 보냅니다)",
                                "aops approve")
-        if self.sql.one(f"SELECT 1 AS x FROM {self.sql.table('approvals')} WHERE gate_id = :g AND approver = :by AND decision = 'approve'",
+        if self.sql.one(f"SELECT 1 AS x FROM {self.sql.table('approvals')} WHERE gate_id = :g AND lower(approver) = lower(:by) AND decision = 'approve'",
                         {"g": gate_id, "by": caller.email}):
             raise ServiceError(409, "already_approved", "이미 승인했습니다. 필요한 승인 수는 서로 다른 승인자로 채웁니다", "aops approve")
         exception = self.approval_exception(caller, gate)
@@ -1517,9 +1540,9 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
                  else "[본인 승인: 정책이 허용] " if own else "") + (comment or ""))
         self.sql.run(f"INSERT INTO {self.sql.table('approvals')} (approval_id, gate_id, approver, decision, comment, channel, decided_at, slot) VALUES (:id, :g, :by, 'approve', :c, 'console', current_timestamp(), :slot)",
                      {"id": now_id(), "g": gate_id, "by": caller.email, "c": note or None, "slot": seat})
-        for one in seats:
-            filled[one] = filled.get(one, 0) + 1
-        if approval.complete(plan["slots"], filled):
+        # Other approvers may have committed between our read and insert. Each writer re-reads
+        # the durable counts. The conditional gate update elects only one deployment.
+        if approval.complete(plan["slots"], self.filled_seats(gate_id)):
             self._approved(gate, caller.email, "dev_approver" if exception else "self_approval" if own else None)
         return self.gate(gate_id)
 
@@ -1532,24 +1555,27 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
             except Exception:
                 pass
         deployment_id = now_id()
-        if not self.sql.update(f"UPDATE {self.sql.table('release_gates')} SET decision = 'approved', deployment_id = :d, "
-                               "updated_at = current_timestamp() WHERE gate_id = :g AND decision = 'pending_approval'",
-                               {"g": gate["gate_id"], "d": deployment_id}):
-            return
         is_code = (self.agent(gate["agent_id"]) or {}).get("build_type") == "code"
+        job_id = None
+        setup_error = None
+        if not is_code:
+            try:
+                job_id = self._job("deploy")
+            except Exception as error:
+                setup_error = f"배포 Job 준비 실패 ({type(error).__name__})"
+        detail = {"gate_id": gate["gate_id"], "approval_mode": gate["approval_mode"],
+                  **({"exception": exception} if exception else {})}
+        if not self._claim_deployment(gate, deployment_id, actor, detail, job_id):
+            return
+        if setup_error:
+            self._job_failure("deploy", deployment_id, setup_error)
+            return
         if is_code:
-            CODE_DEPLOYS.add(gate["gate_id"])  # before the row exists, so a status read never takes it for a lost deploy
-        self.sql.run(f"INSERT INTO {self.sql.table('deployments')} VALUES (:d, :g, :a, :v, 'production', NULL, NULL, 'running', NULL, "
-                     "NULL, current_timestamp(), NULL)", {"d": deployment_id, "g": gate["gate_id"], "a": gate["agent_id"], "v": gate["version"]})
-        self.event(gate["agent_id"], gate["version"], "gate_approved", actor,
-                   {"gate_id": gate["gate_id"], "approval_mode": gate["approval_mode"], **({"exception": exception} if exception else {})})
-        if is_code:
+            CODE_DEPLOYS.add(gate["gate_id"])
             # `agentbricks deploy` drives the databricks CLI, which only works here (inside the app), not in a Job
             threading.Thread(target=self._code_deploy_thread, args=(gate["gate_id"],), daemon=True).start()
             return
-        job_run = self._run_job("deploy", gate["gate_id"])
-        self.sql.run(f"UPDATE {self.sql.table('deployments')} SET job_run_id = :j WHERE deployment_id = :d",
-                     {"j": job_run, "d": deployment_id})
+        self._dispatch("deploy", job_id, gate["gate_id"], deployment_id)
 
     # ── archive ─────────────────────────────────────────────────────────────
 
@@ -1609,7 +1635,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
 
     def take_down(self, agent: dict[str, Any]) -> list[dict[str, Any]]:
         """Production off without deleting anything: the production app stopped; the UC skills' and the production
-        Genie's access taken from everyone but the aops service principal."""
+        Genie's direct consumer grants removed. Inherited access and ABAC grants are managed separately."""
         production = self.production(agent["agent_id"])
         if not production:
             return []
@@ -1642,7 +1668,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
             if not row.get("uc_name"):
                 continue
             try:
-                grants = self.w.grants.get("skill", row["uc_name"]).privilege_assignments or []
+                grants = grant_assignments(self.w.grants.get, "skill", row["uc_name"])
             except Exception as error:
                 if "not found" in str(error).lower() or "NOT_FOUND" in str(error):
                     continue  # registry only: there is no UC skill to close
@@ -1831,7 +1857,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         deployment = self.sql.one(f"SELECT status FROM {self.sql.table('deployments')} WHERE deployment_id = :d",
                                   {"d": row["deployment_id"]}) if row.get("deployment_id") else None
         row["deployment_status"] = deployment["status"] if deployment else None
-        approvals = self.sql.one(f"SELECT count(*) AS n, max_by(approver, decided_at) AS last FROM {self.sql.table('approvals')} "
+        approvals = self.sql.one(f"SELECT count(DISTINCT lower(approver)) AS n, max_by(approver, decided_at) AS last FROM {self.sql.table('approvals')} "
                                  "WHERE gate_id = :g AND decision = 'approve'", {"g": gate_id})
         row["approvals"] = int(approvals["n"]) if approvals else 0
         row["approved_by"] = approvals.get("last") if approvals else None
@@ -1840,6 +1866,11 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         row["target_workspace"] = record.get("target_workspace")
         row["plan"] = record.get("plan")
         return row
+
+    def approval_history(self, gate_id: str) -> list[dict[str, Any]]:
+        return self.sql.run(f"SELECT approval_id, gate_id, approver, decision, comment, channel, decided_at "
+                            f"FROM {self.sql.table('approvals')} WHERE gate_id = :g ORDER BY decided_at, approval_id",
+                            {"g": gate_id})
 
     def gate_record(self, gate_id: str) -> dict[str, Any]:
         """What the request was made with (its gate_requested record): named approvers, the production workspace."""
@@ -2069,10 +2100,8 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
             result = self._as_user(caller.token, "GET", f"/api/2.0/fs/files{self._skill_path(uc_name)}/SKILL.md", host=caller.host)
             if result["status"] in (200, 404):
                 return result["status"] == 200
-        effective = self.w.grants.get_effective("skill", uc_name, principal=caller.email)
-        privileges = {p.privilege.value if hasattr(p.privilege, "value") else str(p.privilege)
-                      for a in (effective.privilege_assignments or []) for p in (a.privileges or [])}
-        return bool(privileges & {"READ_VOLUME", "ALL_PRIVILEGES", "MANAGE"})
+        privileges = effective_privileges(self.w.grants, "skill", uc_name, caller.email)
+        return bool(privileges & {"READ_VOLUME", "ALL_PRIVILEGES"})
 
     # ── helpers ─────────────────────────────────────────────────────────────
 
@@ -2087,11 +2116,6 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
         if not target:
             raise ServiceError(404, "not_found", f"등록된 버전이 없습니다: {agent_id} {version or ''}".strip(), "aops register")
         return target
-
-    def _run_job(self, kind: str, target_id: str) -> int:
-        job_id = self._job(kind)
-        run = self.w.jobs.run_now(job_id, job_parameters={"id": target_id})
-        return run.run_id
 
     def production_experiment(self, agent: dict[str, Any], place: Any, wc: Any) -> str:
         """Where a code agent's production traces go: the agent folder when production is the project's workspace
@@ -2126,7 +2150,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
             }
         if kind == "collect":
             minutes = int((self.settings().get("trace") or {}).get("interval_minutes") or 60)
-            description = ("aops 트레이스 수집. 정해진 주기로 운영 에이전트의 실험(정책이 정하면 개발 실험도)에서 새 트레이스를 "
+            description = ("aops 트레이스 수집과 평가·배포 Job 제출 복구. 정해진 주기로 운영 에이전트의 실험(정책이 정하면 개발 실험도)에서 새 트레이스를 "
                            f"{registry}.aops_traces로 모읍니다. 빠진 aops 키는 실험과 에이전트의 짝으로 채웁니다.\n"
                            f"실행 코드: {wheel} 의 aops-job → aops.dbx.traces.TracesMixin.collect_traces")
             cron = f"0 */{minutes} * * * ?" if minutes < 60 else f"0 0 */{max(1, minutes // 60)} * * ?"

@@ -20,6 +20,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import time
 from typing import Any
 
 from .. import package
@@ -191,8 +192,8 @@ class NoCodeMixin:
         if mode == "new":
             picked = tables + metric_views
             bad = [t for t in picked if not TABLE.match(t)]
-            if not picked or bad or len(picked) > 30:
-                raise ServiceError(400, "bad_tables", "테이블(메트릭 뷰 포함)을 <catalog>.<schema>.<table> 형태로 1~30개 고르세요"
+            if not picked or bad or len(picked) > genie_rules.MAX_SOURCES:
+                raise ServiceError(400, "bad_tables", f"테이블(뷰·메트릭 뷰 포함)을 <catalog>.<schema>.<table> 형태로 1~{genie_rules.MAX_SOURCES}개 고르세요"
                                    + (f" (형태가 다른 것: {', '.join(bad[:3])})" if bad else ""), "aops init")
         elif mode in ("copy", "move"):
             if not SPACE_ID.match(source):
@@ -407,6 +408,8 @@ class NoCodeMixin:
             raise ServiceError(409, "unchanged", f"운영 버전({same['version']})과 정의·SPEC.md가 같습니다. 개발용 Genie를 고친 뒤 요청하세요", "aops deploy")
         open_gate = self._open_gate(agent_id)
         if open_gate:
+            if open_gate.get("action") == "archive":
+                raise gate_open_error(open_gate)
             known = (self.version(agent_id, open_gate["version"]) or {}).get("source_sha256") or \
                 (self.gate_snapshot(open_gate["gate_id"]) or {}).get("snapshot_sha256")
             if known == sha:
@@ -470,8 +473,18 @@ class NoCodeMixin:
             place = self.workspace(gate.get("target_workspace"))
             wc = self.client(place)
             prod_id, action = self._put_production_space(agent_id, genie, definition, spec, place)
-            live = wc.genie.get_space(prod_id, include_serialized_space=True).serialized_space
-            match = bool(live) and genie_rules.definition_hash(json.loads(live)) == genie_rules.definition_hash(definition)
+            expected = genie_rules.definition_hash(definition)
+            # The update can take a moment to become visible. Never publish an unverified definition.
+            for delay in (0, 1, 2, 4):
+                if delay:
+                    time.sleep(delay)
+                live = wc.genie.get_space(prod_id, include_serialized_space=True).serialized_space
+                if live and genie_rules.definition_hash(json.loads(live)) == expected:
+                    break
+            else:
+                raise RuntimeError(f"운영 Genie {prod_id} 정의가 승인본과 다릅니다. 운영 공간이 이미 변경되었을 수 있습니다. "
+                                   "운영 공간을 확인하고 이전 버전 복원 또는 재배포를 진행하세요")
+            match = True
             consumer = (spec.get("consumer_group") or genie.get("consumer_group") or "").strip()
             principals = [f"user:{agent['owner']}"] + [f"group:{g}" for g in dict.fromkeys(
                 x for x in (agent.get("owner_group"), consumer) if x)]

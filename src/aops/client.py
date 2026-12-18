@@ -126,7 +126,7 @@ def notebook_app_token(audience: str) -> str:
         "subject_token": subject,
         "subject_token_type": "urn:databricks:params:oauth:token-type:personal-access-token",
         "requested_token_type": "urn:ietf:params:oauth:token-type:access_token",
-        "scope": "all-apis",
+        "scope": os.environ.get("AOPS_NOTEBOOK_OAUTH_SCOPES") or "all-apis",
         "audience": audience,
     }).encode()
     host = WorkspaceClient().config.host.rstrip("/")

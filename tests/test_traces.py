@@ -30,7 +30,7 @@ def test_collection_takes_new_traces_once_and_dev_only_by_policy():
     sources = [{"agent_id": "price-helper", "env": "prod", "workspace": None, "experiment": "/Workspace/x/traces", "version": "1.0.0"},
                {"agent_id": "price-helper", "env": "dev", "workspace": None, "experiment": "/Workspace/x/dev-traces", "version": "dev"}]
     svc.sql.run = lambda statement, params=None: (svc.sql.statements.append((statement, params or {})) or
-                                                   (sources if "trace_sources" in statement else []))
+                                                   (sources if "trace_sources" in statement else [{"num_inserted_rows": "3"}] if "MERGE INTO" in statement else []))
     svc.agent = lambda agent_id: AGENT
     svc.policy_for = lambda agent: (1, {"dev_traces": False})
     pages = [{"traces": [{"request_id": "a", "timestamp_ms": 1}, {"request_id": "b", "timestamp_ms": 2}], "next_page_token": "p2"},
@@ -72,3 +72,39 @@ def test_a_code_deploy_copy_carries_the_keys(tmp_path):
     files = {"agent.toml": b"[agent]\n", "app.yaml": b'command: ["x"]\n'}
     changed = code.prepare(files, tmp_path / "src", "/Workspace/x/traces", env={"AOPS_ENV": "prod", "AOPS_AGENT_ID": "a"})
     assert changed == ["agent.toml", "app.yaml"] and "AOPS_ENV" in (tmp_path / "src" / "app.yaml").read_text()
+
+
+def test_ensure_progress_when_boundary_bucket_spans_more_than_one_run(monkeypatch):
+    monkeypatch.setattr(traces, "LIMIT", 2)
+    monkeypatch.setattr(traces, "PAGE", 2)
+    svc = object.__new__(Service)
+    rows = [{"request_id": i, "timestamp_ms": ms} for i, ms in enumerate([9, 10, 10, 10, 10, 10, 11], 1)]
+
+    def page(method, path, query):
+        after = int(query.get("filter", "> 0").split()[-1])
+        available = [t for t in rows if t["timestamp_ms"] > after]
+        start = int(query.get("page_token", 0))
+        end = start + query["max_results"]
+        return {"traces": available[start:end], "next_page_token": str(end) if end < len(available) else None}
+
+    wc = SimpleNamespace(api_client=SimpleNamespace(do=page))
+    first = svc._list_traces(wc, "42", 0)
+    second = svc._list_traces(wc, "42", first[-1]["timestamp_ms"])
+    assert len(first) == 2 and second[-1]["timestamp_ms"] == 11
+    assert {r["request_id"] for r in first + second} == set(range(1, 8))
+
+
+def test_collection_uses_workspace_cursor_and_real_merge_count():
+    svc = object.__new__(Service)
+    svc.sql = FakeSql()
+    svc.trace_sources = lambda: [dict(agent_id="a", workspace="prod", env="prod", experiment="42")]
+    svc.agent = lambda _: AGENT
+    svc.client = lambda _: None
+    def cursor(statement, params):
+        assert "workspace <=> :w" in statement and params == {"x": "42", "w": "prod"}
+        return {"ms": "10"}
+    svc.sql.one = cursor
+    svc._list_traces = lambda wc, exp, since: [dict(request_id="old", timestamp_ms=since)]
+    svc.sql.run = lambda *args: [{"num_inserted_rows": "0"}]
+    svc._fill_tokens = lambda t: 0
+    assert svc.collect_traces()["added"] == 0

@@ -87,3 +87,14 @@ def test_the_server_self_check_reads_the_space_and_applies_the_policy():
     with pytest.raises(ServiceError) as empty:
         svc.genie_check(Caller("dev@x.com"), "0" * 32)
     assert empty.value.code == "no_definition"
+
+
+def test_source_limit_counts_tables_and_metric_views_and_honors_stricter_policy():
+    space = copy.deepcopy(GOOD)
+    sources = space["data_sources"]
+    sources["tables"] = [{"identifier": f"c.s.t{i}"} for i in range(49)]
+    sources["metric_views"] = [{"identifier": "c.s.metrics"}]
+    assert "sources.count" in ids(lint(space), True)
+    assert "sources.count" in ids(lint(space, rules={"sources.count": {"max": 30}}), False)
+    sources["tables"].append({"identifier": "c.s.extra"})
+    assert "sources.count" in ids(lint(space), False)

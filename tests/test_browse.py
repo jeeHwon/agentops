@@ -108,14 +108,19 @@ def test_the_service_principal_access_of_picked_tables():
         "main.hr.people": {"privilege_assignments": []},
     }
 
-    def do(method, path, query=None, body=None):
+    from databricks.sdk.service.catalog import GrantsAPI
+
+    def do(method, path, query=None, headers=None):
         name = urllib.parse.unquote(path.rsplit("/", 1)[1])
-        assert query == {"principal": "sp-app-id"}
+        if "page_token" not in query:
+            assert query == {"principal": "sp-app-id", "max_results": 0}
+            return {"next_page_token": "more"}
+        assert query == {"principal": "sp-app-id", "max_results": 0, "page_token": "more"}
         if name not in answers:
             raise RuntimeError("Principal does not have READ METADATA on Table")
         return answers[name]
 
-    svc.w = SimpleNamespace(api_client=SimpleNamespace(do=do))
+    svc.w = SimpleNamespace(grants=GrantsAPI(SimpleNamespace(do=do, _cfg=SimpleNamespace(workspace_id=None))))
     rows = {r["full_name"]: r for r in svc.service_table_access(ME, ["main.sales.orders", "main.hr.people", "samples.x.y", "main.sales.orders",
                                                                       "main.secret.t"])}
     assert {k: v["status"] for k, v in rows.items()} == {"main.sales.orders": "ok", "main.hr.people": "missing", "samples.x.y": "unknown",
@@ -147,3 +152,48 @@ def test_routes_list_with_the_requester(monkeypatch):
     assert client.get("/api/v1/genie/spaces?q=x").json() == {"items": [], "truncated": False}
     assert client.post("/api/v1/no-code/table-access", json={"tables": ["main.sales.orders"]}).json()[0]["status"] == "ok"
     assert json.loads(json.dumps(client.get("/api/v1/openapi.json").json()["paths"]["/api/v1/me/catalogs"]["get"]["x-aops-screen"]))
+
+
+@pytest.mark.parametrize("privilege, allowed", [("MANAGE", False), ("READ_VOLUME", True), ("ALL_PRIVILEGES", True)])
+def test_skill_read_requires_a_data_privilege(privilege, allowed):
+    from databricks.sdk.service.catalog import EffectivePermissionsList
+
+    def effective(kind, name, *, principal, max_results, page_token):
+        assert (kind, name, principal, max_results) == ("skill", "main.s.a", ME.email, 0)
+        if not page_token:
+            return EffectivePermissionsList(next_page_token="later")
+        assert page_token == "later"
+        return EffectivePermissionsList.from_dict({"privilege_assignments": [
+            {"principal": principal, "privileges": [{"privilege": privilege}]}]})
+
+    svc = object.__new__(Service)
+    svc.w = SimpleNamespace(grants=SimpleNamespace(get_effective=effective))
+    assert svc._can_read_skill(Caller(ME.email), "main.s.a") is allowed
+
+
+@pytest.mark.parametrize("cycle", [True, False])
+def test_archiving_collects_all_direct_skill_grants_before_revoking(cycle):
+    from databricks.sdk.service.catalog import GetPermissionsResponse
+
+    changes = []
+
+    def get(kind, name, *, max_results, page_token):
+        assert (kind, name, max_results) == ("skill", "main.s.a", 0)
+        if page_token == "empty":
+            return GetPermissionsResponse(next_page_token="empty" if cycle else "last")
+        return GetPermissionsResponse.from_dict({
+            "privilege_assignments": [{"principal": page_token or "first", "privileges": ["READ_VOLUME"]}],
+            "next_page_token": None if page_token else "empty"})
+
+    svc = object.__new__(Service)
+    svc.production = lambda agent_id: {"current_version": "1"}
+    svc.version_skills = lambda *args: [{"uc_name": "main.s.a"}]
+    svc.client = lambda workspace: svc.w
+    svc.w = SimpleNamespace(grants=SimpleNamespace(get=get, update=lambda *a, **kw: changes.extend(kw["changes"])))
+    if cycle:
+        with pytest.raises(RuntimeError, match="repeated"):
+            svc.take_down({"agent_id": "demo"})
+        assert not changes
+    else:
+        svc.take_down({"agent_id": "demo"})
+        assert [c.principal for c in changes] == ["first", "last"]

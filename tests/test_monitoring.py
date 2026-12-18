@@ -96,3 +96,23 @@ def test_trace_tokens_come_from_the_mlflow_token_usage():
     row = traces.row_of({"request_id": "tr-1", "timestamp_ms": 1, "request_metadata": [{"key": k, "value": v} for k, v in meta.items()]},
                         {"agent_id": "a", "env": "prod"}, {})
     assert row["input_tokens"] == 13503 and row["output_tokens"] == 146
+
+
+@pytest.mark.parametrize("target,failure,expected", [
+    ("c.s.a__calc", TimeoutError("offline"), "error"),
+    ("c.s.a__calc", None, "mismatch"),
+    ("", TimeoutError("should not list"), "registry_only"),
+])
+def test_skill_integrity_distinguishes_empty_missing_and_unreadable(target, failure, expected):
+    svc = service([dict(agent_id="a", current_version="1.0.0", target=target, build_type="skill")],
+                  {"agent/skills/calc/SKILL.md": b"# calc"}, {})
+    svc.production = lambda a: {"target": target}
+    svc.version_skills = lambda a, v: [{"skill_alias": "calc", "uc_name": "c.s.a__calc"}]
+    if failure:
+        def unavailable(path):
+            raise failure
+        svc.w.files.list_directory_contents = unavailable
+    report = svc.check_integrity()
+    insert = next(p for s, p in svc.sql.statements if "integrity_checks" in s)
+    assert insert["s0"] == expected
+    assert bool(report["mismatch"]) == (expected != "registry_only")

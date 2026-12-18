@@ -101,7 +101,7 @@ class Approval(BaseModel):
     approver: str = Field(examples=["approver@example.com"])
     decision: Literal["approve", "reject"]
     comment: str | None = None
-    channel: Literal["console", "external"] = "console"
+    channel: Literal["console", "external", "policy"] = "console"
     decided_at: datetime
 
 
@@ -446,7 +446,7 @@ def get_gate(gate_id: str, request: Request) -> ReleaseGateDetail:
     run = svc.evaluation(gate["validation_run_id"], results=True) if gate.get("validation_run_id") else None
     evaluation = EvaluationRun(**{**run, "results": [EvalResult(**r) for r in run.pop("results", [])]}) if run else None
     return ReleaseGateDetail(**_gate(gate).model_dump(), evaluation=evaluation, can_approve=svc.can_approve(caller, gate),
-                             approve_as_exception=svc.approval_exception(caller, gate))
+                             approve_as_exception=svc.approval_exception(caller, gate), history=svc.approval_history(gate_id))
 
 
 @router.post(

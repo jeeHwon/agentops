@@ -22,6 +22,7 @@ PUBLIC = "https://aops.example.com"
 @pytest.fixture
 def server(monkeypatch):
     monkeypatch.delenv("DATABRICKS_APP_NAME", raising=False)
+    monkeypatch.delenv("AOPS_OAUTH_SCOPES", raising=False)
     monkeypatch.delenv("AOPS_OAUTH_CLIENT_SECRET", raising=False)
     monkeypatch.setenv("AOPS_OAUTH_CLIENT_ID", "aops-client")
     monkeypatch.setenv("AOPS_PUBLIC_URL", PUBLIC)
@@ -67,7 +68,8 @@ def test_login_goes_to_the_workspace_with_pkce_and_comes_back_with_a_session(ser
     where = urllib.parse.urlparse(start.headers["location"])
     assert (where.netloc, where.path) == ("ws.example.com", "/oidc/v1/authorize")
     assert params["client_id"] == "aops-client" and params["redirect_uri"] == f"{PUBLIC}/auth/callback"
-    assert params["code_challenge_method"] == "S256" and params["scope"] == "all-apis offline_access"
+    assert params["code_challenge_method"] == "S256" and params["scope"] == auth.DEFAULT_SCOPES
+    assert "all-apis" not in params["scope"] and "iam.current-user:read" in params["scope"]
     url, fields, basic = server.calls[0]
     assert url == "https://ws.example.com/oidc/v1/token" and fields["grant_type"] == "authorization_code" and basic is None
     challenge = base64.urlsafe_b64encode(hashlib.sha256(fields["code_verifier"].encode()).digest()).rstrip(b"=").decode()
@@ -228,3 +230,10 @@ def test_the_oauth_server_can_be_apart_from_the_workspace(monkeypatch):
     monkeypatch.setenv("AOPS_SESSION_KEY", Fernet.generate_key().decode())
     oauth = auth.OAuth.from_env()
     assert (oauth.host, oauth.workspace) == ("https://login.example.com", "https://ws.example.com")
+
+
+def test_external_login_preserves_explicit_legacy_scope_override(server, monkeypatch):
+    monkeypatch.setenv("AOPS_OAUTH_SCOPES", "all-apis offline_access")
+    assert auth.OAuth.from_env().scopes == "all-apis offline_access"
+    monkeypatch.setenv("AOPS_OAUTH_SCOPES", " iam.current-user:read   offline_access ")
+    assert auth.OAuth.from_env().scopes == "iam.current-user:read offline_access"

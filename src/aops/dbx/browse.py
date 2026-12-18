@@ -9,7 +9,7 @@ The new-agent screen picks from these instead of typing names:
 
 The server never lists these as itself: what the requester cannot use, the screen does not offer. The one
 check it makes as itself is whether the aops service principal can read a picked table: the production
-Genie space runs with the service principal's rights, so a table it cannot SELECT stops the first deploy.
+Genie space is deployed by the service principal. Each consumer also needs access to its data.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import urllib.parse
 from typing import Any
 
 from .base import Caller
+from .genie_rules import MAX_SOURCES
 
 CATALOG_SCOPE = "catalog.catalogs:read"
 SCHEMA_SCOPE = "catalog.schemas:read"
@@ -29,6 +30,28 @@ READS = {"SELECT", "ALL_PRIVILEGES", "ALL PRIVILEGES"}
 METRIC_VIEW = "METRIC_VIEW"
 MAX_ITEMS = 1000
 MAX_PAGES = 50  # Unity Catalog can return a few items per page; stop a runaway listing
+
+
+def grant_assignments(fetch, *args, **kwargs) -> list[Any]:
+    """Read all UC grants before acting. An empty page can still carry a continuation token."""
+    assignments = []
+    token = None
+    seen = set()
+    while True:
+        page = fetch(*args, max_results=0, page_token=token, **kwargs)
+        assignments.extend(page.privilege_assignments or [])
+        token = page.next_page_token
+        if not token:
+            return assignments
+        if token in seen:
+            raise RuntimeError("Unity Catalog returned a repeated grants page token")
+        seen.add(token)
+
+
+def effective_privileges(grants, kind: str, name: str, principal: str) -> set[str]:
+    assignments = grant_assignments(grants.get_effective, kind, name, principal=principal)
+    return {getattr(p.privilege, "value", p.privilege)
+            for a in assignments for p in a.privileges or [] if p.privilege}
 
 
 def table_kind(table_type: str | None) -> str:
@@ -105,7 +128,7 @@ class BrowseMixin:
         requester can see with their own token, so the check tells nothing about tables hidden from them."""
         me = self._service_user()
         out = []
-        for name in list(dict.fromkeys(tables))[:30]:
+        for name in list(dict.fromkeys(tables))[:MAX_SOURCES]:
             quoted = urllib.parse.quote(name, safe="")
             mine = (self._as_user(caller.token, "GET", f"/api/2.1/unity-catalog/tables/{quoted}?include_browse=false", host=caller.host)
                     if caller.token else {"status": 401})
@@ -113,16 +136,14 @@ class BrowseMixin:
                 out.append({"full_name": name, "status": "unknown", "detail": "내 권한으로 볼 수 없는 테이블이라 확인하지 않았습니다"})
                 continue
             try:
-                body = self.w.api_client.do("GET", f"/api/2.1/unity-catalog/effective-permissions/table/{quoted}", query={"principal": me}) or {}
+                privileges = effective_privileges(self.w.grants, "table", quoted, me)
             except Exception:
                 out.append({"full_name": name, "status": "unknown", "detail": "aops 서비스 주체의 권한을 확인하지 못했습니다 (데이터 주인에게 SELECT를 확인하세요)"})
                 continue
-            privileges = sorted({p.get("privilege") for a in body.get("privilege_assignments") or [] for p in a.get("privileges") or []
-                                 if p.get("privilege")})
-            ok = bool(READS & set(privileges))
+            ok = bool(READS & privileges)
             out.append({"full_name": name, "status": "ok" if ok else "missing",
                         "detail": "aops 서비스 주체가 SELECT할 수 있습니다" if ok else
-                        "aops 서비스 주체에 SELECT가 없습니다. 운영용 Genie는 서비스 주체 권한으로 만들고 돌기 때문에, 첫 배포 전에 데이터 주인이 "
+                        "aops 서비스 주체에 SELECT가 없습니다. 운영용 Genie를 배포하기 전에 데이터 소유자가 "
                         "SELECT(와 USE CATALOG·USE SCHEMA)를 주어야 합니다"})
         return out
 

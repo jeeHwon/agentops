@@ -170,3 +170,27 @@ def test_registration_route_takes_a_zip_or_folder_files(tmp_path, monkeypatch):
     assert client.post(url, data={"bump": "minor"}).status_code == 400
     monkeypatch.setattr(routes, "MAX_UPLOAD", 10)
     assert client.post(url, files={"archive": ("agent-x.zip", archive, "application/zip")}).status_code == 413
+
+
+def test_gate_detail_includes_ordered_approval_comments_and_policy_decisions(monkeypatch):
+    from types import SimpleNamespace
+    from aops.server.api import lifecycle
+    from aops.dbx.service import Service
+
+    svc = object.__new__(Service)
+    gate = dict(gate_id="g", agent_id="a", version="1.0.0", requester="dev", requested_at="2026-12-01T00:00:00Z",
+                validation_policy_mode="exempt", approval_mode="auto", approval_channel="console",
+                decision="approved", approvals=1, required_approvals=1, approved_by="policy:auto")
+    svc.advance = lambda g: gate
+    svc.can_approve = svc.approval_exception = lambda *args: False
+
+    def fetch(sql, params):
+        assert params == {"g": "g"} and "ORDER BY decided_at, approval_id" in sql
+        return [dict(approval_id="1", gate_id="g", approver="policy:auto", decision="approve", comment="자동",
+                     channel="policy", decided_at="2026-12-01T00:01:00Z")]
+
+    svc.sql = SimpleNamespace(table=str, run=fetch)
+    monkeypatch.setattr(lifecycle, "service_for", lambda cmd: svc)
+    monkeypatch.setattr(lifecycle, "caller_of", lambda *args: None)
+    detail = lifecycle.get_gate("g", None)
+    assert detail.history[0].comment == "자동" and detail.history[0].channel == "policy"

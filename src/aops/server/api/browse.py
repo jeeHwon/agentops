@@ -83,7 +83,7 @@ class Warehouses(BaseModel):
 
 
 class TableAccessRequest(BaseModel):
-    tables: list[str] = Field(examples=[["main.sales.orders"]], description="고른 테이블·메트릭 뷰 (30개까지)")
+    tables: list[str] = Field(examples=[["main.sales.orders"]], description="고른 테이블·메트릭 뷰 (50개까지)")
 
 
 class TableAccess(BaseModel):
@@ -141,7 +141,7 @@ def my_warehouses(request: Request) -> Warehouses:
 
 
 @router.post("/no-code/table-access", summary="고른 테이블을 aops 서비스 주체가 읽을 수 있는지",
-             **command(None, DBX, screen=SCREEN, note="운영용 Genie는 서비스 주체 권한으로 만들고 돈다. SELECT가 없으면 첫 배포가 막히므로 만들 때 미리 알린다."))
+             **command(None, DBX, screen=SCREEN, note="배포를 맡는 서비스 주체의 SELECT 권한을 확인한다. Genie 사용자도 모든 데이터 소스에 SELECT가 필요하다."))
 def table_access(body: TableAccessRequest, request: Request) -> list[TableAccess]:
     svc = service_for(None)
     return [TableAccess(**row) for row in svc.service_table_access(caller_of(request, svc), body.tables)]

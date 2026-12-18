@@ -114,14 +114,16 @@ class TracesMixin:
                     entry["note"] = "실험이 아직 없음"
                     report["sources"].append(entry)
                     continue
-                last = self.sql.one(f"SELECT max(request_time) AS t FROM {table} WHERE experiment_id = :x", {"x": experiment_id}) or {}
-                since = int(datetime.fromisoformat(str(last["t"]).replace("Z", "+00:00")).timestamp() * 1000) if last.get("t") else 0
+                last = self.sql.one(f"SELECT unix_millis(max(request_time)) AS ms FROM {table} "
+                                    "WHERE experiment_id = :x AND workspace <=> :w",
+                                    {"x": experiment_id, "w": source.get("workspace")}) or {}
+                since = int(last.get("ms") or 0)
                 rows = [row_of(t, {**source, "experiment_id": experiment_id}, agent) for t in self._list_traces(wc, experiment_id, since)]
-                rows = [r for r in rows if r["trace_id"]]
+                rows = list({r["trace_id"]: r for r in rows if r["trace_id"]}.values())
                 for start in range(0, len(rows), 200):
-                    self._add_traces(table, rows[start:start + 200])
-                entry["added"] = len(rows)
-                report["added"] += len(rows)
+                    added = self._add_traces(table, rows[start:start + 200])
+                    entry["added"] += added
+                    report["added"] += added
             except Exception as error:  # one source failing does not stop the others
                 entry["error"] = f"{type(error).__name__}: {str(error)[:300]}"
             report["sources"].append(entry)
@@ -151,22 +153,24 @@ class TracesMixin:
     def _list_traces(self, wc: Any, experiment_id: str, since_ms: int) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         token = None
-        while len(out) < LIMIT:
+        # Replay the last millisecond. If that bucket spans the entire budget, keep paging
+        # until the watermark can advance. MERGE ignores IDs from the previous collection.
+        while True:
             query = {"experiment_ids": [experiment_id], "max_results": PAGE, "order_by": ["timestamp_ms ASC"]}
             if since_ms:
-                query["filter"] = f"timestamp_ms > {since_ms}"
+                query["filter"] = f"timestamp_ms > {since_ms - 1}"
             if token:
                 query["page_token"] = token
             page = wc.api_client.do("GET", "/api/2.0/mlflow/traces", query=query) or {}
             out += page.get("traces") or []
             token = page.get("next_page_token")
-            if not token:
+            if not token or (len(out) >= LIMIT and int(out[-1].get("timestamp_ms") or 0) > since_ms):
                 break
         return out
 
-    def _add_traces(self, table: str, rows: list[dict[str, Any]]) -> None:
+    def _add_traces(self, table: str, rows: list[dict[str, Any]]) -> int:
         if not rows:
-            return
+            return 0
         values, params = [], {}
         for i, r in enumerate(rows):
             values.append(f"(:id{i}, :a{i}, :v{i}, :p{i}, :s{i}, :b{i}, :e{i}, :w{i}, :x{i}, :t{i}, :ms{i}, :st{i}, :se{i}, :u{i}, :tg{i}, "
@@ -176,7 +180,7 @@ class TracesMixin:
                            f"x{i}": r["experiment_id"], f"t{i}": r["request_time"], f"ms{i}": r["execution_ms"], f"st{i}": r["status"],
                            f"se{i}": r["session_id"], f"u{i}": r["user"], f"tg{i}": json.dumps(r["tags"], ensure_ascii=False),
                            f"in{i}": r.get("input_tokens"), f"out{i}": r.get("output_tokens"), f"cr{i}": r.get("cache_read_tokens")})
-        self.sql.run(f"MERGE INTO {table} t USING (SELECT * FROM VALUES {', '.join(values)} AS s(trace_id, agent_id, version, project_id, "
+        result = self.sql.run(f"MERGE INTO {table} t USING (SELECT * FROM VALUES {', '.join(values)} AS s(trace_id, agent_id, version, project_id, "
                      "scope, build_type, env, workspace, experiment_id, request_time, execution_ms, status, session_id, user, tags, "
                      "input_tokens, output_tokens, cache_read_tokens)) s "
                      "ON t.trace_id = s.trace_id WHEN NOT MATCHED THEN INSERT (trace_id, agent_id, version, project_id, scope, build_type, "
@@ -186,6 +190,7 @@ class TracesMixin:
                      "CAST(s.request_time AS TIMESTAMP), CAST(s.execution_ms AS BIGINT), s.status, s.session_id, s.user, parse_json(s.tags), "
                      "CAST(s.input_tokens AS BIGINT), CAST(s.output_tokens AS BIGINT), CAST(s.cache_read_tokens AS BIGINT), "
                      "current_timestamp())", params)
+        return int(result[0].get("num_inserted_rows") or 0) if result else 0
 
     # ── reading: an agent's experiments and its token use ──────────────────
 
@@ -266,7 +271,7 @@ class TracesMixin:
             f"ORDER BY input_tokens + output_tokens DESC", params)
 
     def ensure_collect_job(self) -> int | None:
-        """The scheduled collection Job (made the first time something goes to production). Never fails a deploy."""
+        """Prepare the scheduled collector for trace ingestion and Job recovery, starting at the first evaluation."""
         try:
             return self._job("collect")  # type: ignore[attr-defined]
         except Exception:

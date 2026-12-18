@@ -30,7 +30,7 @@ interface DevApp {
 }
 
 const JOB_RESULT: Record<string, [string, 'lime' | 'coral' | 'charcoal']> = { SUCCESS: ['성공', 'lime'], FAILED: ['실패', 'coral'], CANCELED: ['취소', 'charcoal'] };
-const INTEGRITY: Record<string, [string, 'lime' | 'coral' | 'lemon']> = { ok: ['같음', 'lime'], mismatch: ['다름', 'coral'], error: ['점검 못함', 'lemon'] };
+const INTEGRITY: Record<string, [string, 'lime' | 'coral' | 'lemon']> = { registry_only: ['레지스트리 전용', 'lemon'], ok: ['같음', 'lime'], mismatch: ['다름', 'coral'], error: ['점검 못함', 'lemon'] };
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (

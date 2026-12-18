@@ -357,3 +357,57 @@ def test_model_names_are_unity_gateway_model_services():
     assert service_name("claude-sonnet-5-5") == "system.ai.claude-sonnet-5-5"
     assert service_name("system.ai.claude-opus-5-5") == "system.ai.claude-opus-5-5"
     assert service_name("main.models.my-service") == "main.models.my-service"
+
+
+def test_pinned_policy_is_used_even_when_the_active_one_changes():
+    svc = gate_service(skill_files())
+    svc.policy_for = lambda agent: pytest.fail("must use the request's policy")
+    svc._job = lambda kind: 42
+    svc._dispatch = lambda *args: None
+    svc._start_run(Caller("dev@x.com"), "a", "1.0.0", "sha", policy_version=3)
+    assert svc.sql.atomics[0][0][1]["p"] == 3
+
+
+def test_policy_mismatch_rejects_even_an_otherwise_passing_evaluation():
+    svc = gate_service(skill_files())
+    svc.gate = lambda g: dict(gate_id=g, agent_id="a", version="1.0.0", validation_run_id="r1",
+                              decision="validating", policy_version="3", validation_policy_mode="optional")
+    svc.evaluation = lambda r: dict(status="passed", validation_run_id=r, policy_version=4)
+    svc._after_gate = lambda *args: pytest.fail("policy changed")
+    events = []
+    svc.event = lambda *args: events.append(args)
+    svc.advance("g")
+    assert events[0][2] == "gate_rejected" and events[0][-1]["validation"] == "stale"
+
+
+def test_skipped_genie_benchmark_needs_review_and_cannot_be_reused():
+    svc = gate_service(skill_files(), "no_code")
+    steps = [{"name": "evaluate", "status": "skipped", "advisory": True}]
+    svc.evaluation = lambda r: {"agent_id": "a", "steps": steps}
+    assert "벤치마크 미실행" in svc._flagged("r1")
+    svc.sql.run = lambda *a: [{"validation_run_id": "r1", "steps": json.dumps(steps)}]
+    assert svc._passed_evaluation("a", "1.0.0", 1) is None
+
+
+def test_skipped_run_does_not_erase_the_production_regression_baseline():
+    import sqlite3
+
+    svc = gate_service(skill_files(), "no_code")
+    svc.production = lambda agent_id: {"current_version": "1.0.0"}
+    svc.version = lambda *args: {"source_sha256": "prod"}
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE validation_runs(validation_run_id, agent_id, source_sha256, status, started_at);
+        CREATE TABLE eval_results(validation_run_id, question_id, assessment);
+        INSERT INTO validation_runs VALUES
+          ('first', 'a', 'prod', 'passed', 1), ('real', 'a', 'prod', 'passed', 2),
+          ('skipped', 'a', 'prod', 'passed', 3), ('other', 'a', 'dev', 'passed', 4);
+        INSERT INTO eval_results VALUES ('first', 'q', 'BAD'), ('real', 'q', 'GOOD'), ('other', 'q', 'BAD');
+    """)
+    svc.sql.table = lambda name: name
+    svc.sql.run = db.execute
+    try:
+        assert svc._eval_baseline("a") == {"q": "GOOD"}
+    finally:
+        db.close()
