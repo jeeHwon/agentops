@@ -1229,15 +1229,17 @@ class Service(DispatchMixin, NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppM
                 else f"선언 도구 {len(tools)}개를 aops 서비스 주체가 운영 워크스페이스에서 찾았습니다 (운영 반영 때 앱에 권한을 줌)"}
 
     def _eval_baseline(self, agent_id: str) -> dict[str, str] | None:
-        """The production version's evaluation results (question → assessment). None when nothing is in production."""
+        """Use the last production-content run with actual results. Skipped benchmarks have no rows."""
         production = self.production(agent_id)
         if not production:
             return None
         target = self.version(agent_id, production["current_version"]) or {}
         rows = self.sql.run(
             f"SELECT r.question_id, r.assessment FROM {self.sql.table('eval_results')} r WHERE r.validation_run_id = ("
-            f"SELECT max_by(v.validation_run_id, v.started_at) FROM {self.sql.table('validation_runs')} v "
-            "WHERE v.agent_id = :a AND v.source_sha256 = :sha AND v.status = 'passed')",
+            f"SELECT v.validation_run_id FROM {self.sql.table('validation_runs')} v "
+            "WHERE v.agent_id = :a AND v.source_sha256 = :sha AND v.status = 'passed' "
+            f"AND EXISTS (SELECT 1 FROM {self.sql.table('eval_results')} e WHERE e.validation_run_id = v.validation_run_id) "
+            "ORDER BY v.started_at DESC, v.validation_run_id DESC LIMIT 1)",
             {"a": agent_id, "sha": target.get("source_sha256")})
         return {row["question_id"]: row["assessment"] for row in rows}
 

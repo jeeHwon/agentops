@@ -387,3 +387,27 @@ def test_skipped_genie_benchmark_needs_review_and_cannot_be_reused():
     assert "벤치마크 미실행" in svc._flagged("r1")
     svc.sql.run = lambda *a: [{"validation_run_id": "r1", "steps": json.dumps(steps)}]
     assert svc._passed_evaluation("a", "1.0.0", 1) is None
+
+
+def test_skipped_run_does_not_erase_the_production_regression_baseline():
+    import sqlite3
+
+    svc = gate_service(skill_files(), "no_code")
+    svc.production = lambda agent_id: {"current_version": "1.0.0"}
+    svc.version = lambda *args: {"source_sha256": "prod"}
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE validation_runs(validation_run_id, agent_id, source_sha256, status, started_at);
+        CREATE TABLE eval_results(validation_run_id, question_id, assessment);
+        INSERT INTO validation_runs VALUES
+          ('first', 'a', 'prod', 'passed', 1), ('real', 'a', 'prod', 'passed', 2),
+          ('skipped', 'a', 'prod', 'passed', 3), ('other', 'a', 'dev', 'passed', 4);
+        INSERT INTO eval_results VALUES ('first', 'q', 'BAD'), ('real', 'q', 'GOOD'), ('other', 'q', 'BAD');
+    """)
+    svc.sql.table = lambda name: name
+    svc.sql.run = db.execute
+    try:
+        assert svc._eval_baseline("a") == {"q": "GOOD"}
+    finally:
+        db.close()
