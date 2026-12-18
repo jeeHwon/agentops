@@ -1248,7 +1248,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
             return self.request_no_code_deploy(caller, agent, reason)  # the dev definition, snapshotted now
         target = self._version_or_latest(agent_id, version)
         open_gate = self._open_gate(agent_id)
-        if open_gate and open_gate["version"] == target["version"]:
+        if open_gate and open_gate.get("action") != "archive" and open_gate["version"] == target["version"]:
             return self.advance(open_gate["gate_id"])  # the same request again: keep following it
         if open_gate:
             raise gate_open_error(open_gate)
@@ -1285,10 +1285,10 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
     def _open_gate(self, agent_id: str) -> dict[str, Any] | None:
         """The agent's request that is still moving: validating, waiting for approval, or deploying."""
         return self.sql.one(
-            f"SELECT g.gate_id, g.version, g.decision, g.requester, d.status AS deployment_status FROM {self.sql.table('release_gates')} g "
+            f"SELECT g.gate_id, g.version, g.decision, g.requester, g.action, d.status AS deployment_status FROM {self.sql.table('release_gates')} g "
             f"LEFT JOIN {self.sql.table('deployments')} d "
             "ON d.deployment_id = g.deployment_id WHERE g.agent_id = :a AND (g.decision IN ('validating', 'pending_approval') "
-            "OR (g.decision = 'approved' AND (d.status IS NULL OR d.status = 'running')))", {"a": agent_id})
+            "OR (coalesce(g.action, 'deploy') = 'deploy' AND g.decision = 'approved' AND (d.status IS NULL OR d.status = 'running')))", {"a": agent_id})
 
     def _passed_evaluation(self, agent_id: str, version: str, policy_version: int) -> dict[str, Any] | None:
         """A passed evaluation of the same content under the same policy version and the same admin prompts."""

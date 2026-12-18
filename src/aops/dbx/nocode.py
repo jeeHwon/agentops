@@ -407,6 +407,8 @@ class NoCodeMixin:
             raise ServiceError(409, "unchanged", f"운영 버전({same['version']})과 정의·SPEC.md가 같습니다. 개발용 Genie를 고친 뒤 요청하세요", "aops deploy")
         open_gate = self._open_gate(agent_id)
         if open_gate:
+            if open_gate.get("action") == "archive":
+                raise gate_open_error(open_gate)
             known = (self.version(agent_id, open_gate["version"]) or {}).get("source_sha256") or \
                 (self.gate_snapshot(open_gate["gate_id"]) or {}).get("snapshot_sha256")
             if known == sha:

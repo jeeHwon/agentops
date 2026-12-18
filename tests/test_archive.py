@@ -78,3 +78,33 @@ def test_genie_code_does_not_request_deploys_or_grant():
 def test_uc_skills_that_cannot_be_used_mean_registry_only():
     assert skills_unavailable(RuntimeError("FEATURE_DISABLED: Enhanced Unity AI Gateway is not enabled"))
     assert not skills_unavailable(RuntimeError("PERMISSION_DENIED"))
+
+
+@pytest.mark.parametrize("action,state,deploy,expected", [
+    ("archive", "approved", None, False), ("archive", "pending_approval", None, True),
+    ("archive", "validating", None, True), ("deploy", "approved", None, True),
+    (None, "approved", "running", True), ("deploy", "approved", "succeeded", False),
+])
+def test_only_active_requests_block_redeployment(action, state, deploy, expected):
+    import sqlite3
+
+    with sqlite3.connect(":memory:") as db:
+        db.row_factory = sqlite3.Row
+        db.execute("CREATE TABLE release_gates(gate_id, agent_id, version, decision, requester, deployment_id, action)")
+        db.execute("CREATE TABLE deployments(deployment_id, status)")
+        db.execute("INSERT INTO release_gates VALUES ('g','a','1.0.0',?,'dev',?,?)", (state, 'd' if deploy else None, action))
+        if deploy:
+            db.execute("INSERT INTO deployments VALUES ('d',?)", (deploy,))
+        svc = object.__new__(Service)
+        svc.sql = SimpleNamespace(table=str, one=lambda q, p: db.execute(q, p).fetchone())
+        assert bool(svc._open_gate("a")) == expected
+    db.close()
+
+
+def test_deploy_cannot_resume_a_pending_archive_of_the_same_version():
+    svc = service({**AGENT, "project_id": None})
+    svc._version_or_latest = lambda *a: {"version": "1.0.0"}
+    svc._open_gate = lambda a: svc.gate("g")
+    with pytest.raises(ServiceError) as exc:
+        svc.request_deploy(Caller("dev@x.com"), "a", "1.0.0")
+    assert exc.value.code == "gate_open"
