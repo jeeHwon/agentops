@@ -162,7 +162,7 @@ def monitor_status(request: Request) -> MonitorStatus:
 
 
 @router.get("/monitor/integrity", summary="무결성 점검 결과", **command("aops monitor", DBX, screen="console 운영 현황",
-            note="에이전트마다 마지막 점검: ok · mismatch(운영 자원이 승인된 버전과 다름) · error"))
+            note="에이전트마다 마지막 점검: ok · mismatch(운영 자원이 승인된 버전과 다름) · error · registry_only"))
 def integrity(request: Request) -> list[dict[str, Any]]:
     svc = service_for("aops monitor")
     caller_of(request, svc)

@@ -900,10 +900,7 @@ class Service(NoCodeMixin, UserSpaceMixin, ProjectsMixin, DevAppMixin, TracesMix
 
     def _remote_files(self, base: str, prefix: str = "") -> list[str]:
         out = []
-        try:
-            entries = list(self.w.files.list_directory_contents(f"{base}/{prefix}".rstrip("/")))
-        except Exception:
-            return out
+        entries = self.w.files.list_directory_contents(f"{base}/{prefix}".rstrip("/"))
         for entry in entries:
             rel = entry.path[len(base) + 1:]
             if entry.is_directory:

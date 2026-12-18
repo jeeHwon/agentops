@@ -54,19 +54,31 @@ class MonitoringMixin:
                 params.update({f"a{i}": r["agent_id"], f"v{i}": r["version"], f"s{i}": r["status"], f"d{i}": json.dumps(r["detail"], ensure_ascii=False)})
             self.sql.run(f"INSERT INTO {self.sql.table('integrity_checks')} (run_id, agent_id, version, status, detail, checked_at) "
                          f"VALUES {values}", params)
-        return {"run_id": run_id, "checked": len(out), "mismatch": [r for r in out if r["status"] != "ok"]}
+        return {"run_id": run_id, "checked": len(out), "mismatch": [r for r in out if r["status"] not in ("ok", "registry_only")]}
 
     def _check_skill(self, agent_id: str, version: str, files: dict[str, bytes], production: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         from ..validate import skill_folders
 
         wanted = {s["skill_alias"]: s for s in self.version_skills(agent_id, version) if s.get("uc_name")}  # type: ignore[attr-defined]
+        from databricks.sdk.errors import NotFound
+
         folders = skill_folders(files)
-        bad, seen = [], []
+        targets = {name.strip() for name in (production.get("target") or "").split(",") if name.strip()}
+        if not targets:
+            return "registry_only", {"skills": [], "different": []}
+        bad = sorted(targets - {r["uc_name"] for r in wanted.values()})
+        seen = []
         for alias, row in wanted.items():
+            if row["uc_name"] not in targets:
+                continue
             base = self._skill_path(row["uc_name"])  # type: ignore[attr-defined]
-            remote = self._remote_files(base)  # type: ignore[attr-defined]
+            try:
+                remote = self._remote_files(base)  # type: ignore[attr-defined]
+            except NotFound:
+                remote = []
             if not remote:
-                continue  # registry only: no UC skill to compare
+                bad.append(row["uc_name"])
+                continue
             content = [(rel, self.w.files.download(f"{base}/{rel}").contents.read()) for rel in sorted(remote)]
             seen.append(row["uc_name"])
             if package.files_sha256(content) != package.files_sha256(list(folders.get(alias, {}).items())):
